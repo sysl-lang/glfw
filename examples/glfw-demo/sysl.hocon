@@ -1,0 +1,21 @@
+// A window, an OpenGL context and the keyboard, through `sh.sysl.glfw`.
+//
+//     sysl build . --lib ../..
+//
+// It needs a display: run it from a terminal on the desktop that is showing. The package's own
+// tests are the headless half, on GLFW's Null platform.
+package {
+  name    = "glfw-demo"
+  version = "0.0.1"
+  sysl    = "0.11.5"
+}
+
+dependencies {
+  glfw { git = "github.com/sysl-lang/glfw", version = "0.1.0" }
+}
+
+requires {
+  os    = true
+  posix = true
+  heap  = true
+}

@@ -1,0 +1,160 @@
+// Keys, buttons, modifiers and cursors — the vocabulary the window's input callbacks speak.
+
+module sh.sysl.glfw
+
+import sh.sysl.glfw.c
+import sysl.text.from_cstring
+import sysl.slices.as_ptr
+
+// What happened to a key or a button.
+enum Action
+    Release
+    Press
+
+    // A key held down long enough for the platform to repeat it. Buttons never repeat.
+    Repeat
+
+    code(self) -> i32
+        self match
+            Release -> RELEASE
+            Press -> PRESS
+            Repeat -> REPEAT
+
+    // GLFW's number, read as an action. Anything GLFW does not send reads as `Release`.
+    of(code: i32) -> Action
+        code match
+            PRESS -> Press
+            REPEAT -> Repeat
+            _ -> Release
+end Action
+
+// The modifier keys held during an event, as GLFW's bits.
+struct Mods
+    bits: i32
+
+    shift(self) -> bool = self.bits & MOD_SHIFT != 0
+    control(self) -> bool = self.bits & MOD_CONTROL != 0
+    alt(self) -> bool = self.bits & MOD_ALT != 0
+    super(self) -> bool = self.bits & MOD_SUPER != 0
+
+    // Caps Lock and Num Lock are only reported when the window's `LOCK_KEY_MODS` input mode is on.
+    caps_lock(self) -> bool = self.bits & MOD_CAPS_LOCK != 0
+    num_lock(self) -> bool = self.bits & MOD_NUM_LOCK != 0
+end Mods
+
+impl Eq for Mods
+    eq(self, other: Mods) -> bool = self.bits == other.bits
+
+// The layout-specific name of a printable key — "a", "ä", "-" — or `None` for one with no
+// character. `key` is a `KEY_*`; for `KEY_UNKNOWN`, `scancode` decides instead.
+key_name(key: i32, scancode: i32 = 0) -> Option[string]
+    val p = c.get_key_name(key, scancode)
+
+    if p == null then None else from_cstring(p).ok()
+
+// The platform's scancode for a `KEY_*`, or -1 where it has none.
+key_scancode(key: i32) -> i32 = c.get_key_scancode(key)
+
+// Whether the platform can report mouse motion unscaled and unaccelerated, the `RAW_MOUSE_MOTION`
+// input mode. Needs `init`.
+raw_mouse_motion_supported() -> bool = c.raw_mouse_motion_supported() != 0
+
+// The pointer shapes every platform supplies.
+enum CursorShape
+    Arrow
+    IBeam
+    Crosshair
+    PointingHand
+    ResizeEW
+    ResizeNS
+    ResizeNWSE
+    ResizeNESW
+    ResizeAll
+    NotAllowed
+
+    code(self) -> i32
+        self match
+            Arrow -> ARROW_CURSOR
+            IBeam -> IBEAM_CURSOR
+            Crosshair -> CROSSHAIR_CURSOR
+            PointingHand -> POINTING_HAND_CURSOR
+            ResizeEW -> RESIZE_EW_CURSOR
+            ResizeNS -> RESIZE_NS_CURSOR
+            ResizeNWSE -> RESIZE_NWSE_CURSOR
+            ResizeNESW -> RESIZE_NESW_CURSOR
+            ResizeAll -> RESIZE_ALL_CURSOR
+            NotAllowed -> NOT_ALLOWED_CURSOR
+end CursorShape
+
+// How the pointer behaves over a window — the `CURSOR` input mode.
+enum CursorMode
+    Normal
+    Hidden
+
+    // Hidden and locked to the window, with motion reported without limit: what a first-person
+    // camera wants.
+    Disabled
+
+    // Visible, but confined to the window's content area.
+    Captured
+
+    code(self) -> i32
+        self match
+            Normal -> CURSOR_NORMAL
+            Hidden -> CURSOR_HIDDEN
+            Disabled -> CURSOR_DISABLED
+            Captured -> CURSOR_CAPTURED
+
+    of(code: i32) -> CursorMode
+        code match
+            CURSOR_HIDDEN -> Hidden
+            CURSOR_DISABLED -> Disabled
+            CURSOR_CAPTURED -> Captured
+            _ -> Normal
+end CursorMode
+
+// An image of `width` by `height` RGBA pixels, eight bits a channel, rows top to bottom — what a
+// cursor or a window icon is made of. `pixels` holds `width * height * 4` bytes.
+struct Image
+    width: i32
+    height: i32
+    pixels: []const u8
+
+    // The C record over these pixels. It points into `pixels`, so it lives no longer than they do;
+    // GLFW only reads through it, the header's pointer being non-`const` by history.
+    private[glfw] raw(self) -> c.Image = c.Image(self.width, self.height, as_ptr(self.pixels))
+
+    // Whether `pixels` holds as many bytes as the size says, which GLFW reads without checking.
+    private[glfw] complete(self) -> bool =
+        self.width > 0 && self.height > 0 && self.pixels.len == usize(self.width) * usize(self.height) * 4
+end Image
+
+// A cursor image, for `Window.set_cursor`. Destroyed when the last reference goes.
+struct Cursor
+    private[glfw] handle: *c.Cursor
+    private era: u64
+
+impl Drop for Cursor
+    drop(self)
+        if self.handle != null && current_era() == Some(self.era) then c.destroy_cursor(self.handle)
+
+// A cursor of one of the standard shapes. `Err` where the platform lacks it (`CursorUnavailable`)
+// or GLFW is not running.
+standard_cursor(shape: CursorShape) -> Result[&Cursor, Error]
+    val h = c.create_standard_cursor(shape.code())
+
+    if h == null then return Err(failure())
+
+    Ok(Cursor(h, era))
+
+// A cursor drawn from `image`, whose hot spot — the pixel that points — is `(xhot, yhot)` from the
+// top left. GLFW copies the pixels.
+cursor(image: Image, xhot: i32 = 0, yhot: i32 = 0) -> Result[&Cursor, Error]
+    if !image.complete() then return Err(Error(ErrorCode.InvalidValue, "the image's pixels do not match its size"))
+
+    var raw = image.raw()
+    val h = c.create_cursor(&raw, xhot, yhot)
+
+    if h == null then return Err(failure())
+
+    Ok(Cursor(h, era))

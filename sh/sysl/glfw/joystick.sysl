@@ -1,0 +1,114 @@
+// Joysticks and gamepads, by slot: `JOYSTICK_1` to `JOYSTICK_LAST`.
+//
+// **A joystick is an index, not a handle**, because that is GLFW's model: a slot that a device
+// arrives in and leaves. So these are functions of the slot, and every answer is copied out of
+// GLFW's storage, which the next `poll_events` may overwrite or free.
+
+module sh.sysl.glfw
+
+import sh.sysl.glfw.c
+import sysl.buf.{Buf, buf}
+import sysl.text.{cstring, from_cstring}
+
+// Whether a device is in slot `jid`.
+joystick_present(jid: i32) -> bool = c.joystick_present(jid) != 0
+
+// The device's axes, each in -1.0 to 1.0. Empty when nothing is in the slot.
+joystick_axes(jid: i32) -> Buf[f32]
+    var n: i32 = 0
+    val p = c.get_joystick_axes(jid, &n)
+    var out: Buf[f32] = buf()
+
+    if p != null
+        for i in 0..<usize(n)
+            out.push(p[i])
+
+    out
+
+// The device's buttons, each `PRESS` or `RELEASE` — and, unless the `JOYSTICK_HAT_BUTTONS` init hint
+// was turned off, its hats too, four buttons each, after the real ones.
+joystick_buttons(jid: i32) -> Buf[Action]
+    var n: i32 = 0
+    val p = c.get_joystick_buttons(jid, &n)
+    var out: Buf[Action] = buf()
+
+    if p != null
+        for i in 0..<usize(n)
+            out.push(Action.of(i32(p[i])))
+
+    out
+
+// The device's hats, each a mask of `HAT_UP`, `HAT_RIGHT`, `HAT_DOWN` and `HAT_LEFT`.
+joystick_hats(jid: i32) -> Buf[u8]
+    var n: i32 = 0
+    val p = c.get_joystick_hats(jid, &n)
+    var out: Buf[u8] = buf()
+
+    if p != null
+        for i in 0..<usize(n)
+            out.push(p[i])
+
+    out
+
+// The device's name as its driver gives it, or `None` when nothing is in the slot.
+joystick_name(jid: i32) -> Option[string]
+    val p = c.get_joystick_name(jid)
+
+    if p == null then None else from_cstring(p).ok()
+
+// The SDL-compatible GUID that gamepad mappings are keyed by, as 32 hex digits.
+joystick_guid(jid: i32) -> Option[string]
+    val p = c.get_joystick_guid(jid)
+
+    if p == null then None else from_cstring(p).ok()
+
+// Whether the device in slot `jid` has a gamepad mapping, which is what makes `gamepad_state` work.
+joystick_is_gamepad(jid: i32) -> bool = c.joystick_is_gamepad(jid) != 0
+
+// The name the device's gamepad mapping gives it.
+gamepad_name(jid: i32) -> Option[string]
+    val p = c.get_gamepad_name(jid)
+
+    if p == null then None else from_cstring(p).ok()
+
+// The fifteen buttons and six axes of a mapped gamepad, indexed by `GAMEPAD_BUTTON_*` and
+// `GAMEPAD_AXIS_*`.
+type GamepadState = c.GamepadState
+
+// A mapped gamepad's state, or `None` when the slot is empty or the device has no mapping.
+gamepad_state(jid: i32) -> Option[GamepadState]
+    var s = GamepadState([0; 15], [0; 6])
+
+    if c.get_gamepad_state(jid, &s) != 0 then Some(s) else None
+
+// Add or replace gamepad mappings, in the text format of SDL's `gamecontrollerdb.txt`: one mapping a
+// line. Only a line opening with a hex digit, as a GUID does, is read; any other is a comment. A
+// line that fails to parse is reported as an `InvalidValue` error and the rest are still applied;
+// `false` means GLFW refused the call as a whole, as before `init`.
+update_gamepad_mappings(mappings: string) -> bool
+    val t = cstring(mappings)
+
+    c.update_gamepad_mappings(t.ptr) != 0
+
+// A joystick arrived in a slot, or left it.
+enum JoystickEvent
+    Connected
+    Disconnected
+
+private var joystick_handler: Option[&Fn(i32, JoystickEvent) -> unit] = None
+
+private[glfw] joystick_tramp(jid: i32, event: i32)
+    joystick_handler match
+        Some(f) -> f(jid, if event == CONNECTED then JoystickEvent.Connected else JoystickEvent.Disconnected)
+        None -> ()
+
+// Call `cb` with the slot whenever a joystick is connected or disconnected; it runs inside
+// `poll_events`.
+on_joystick(cb: &Fn(i32, JoystickEvent) -> unit)
+    joystick_handler = Some(cb)
+    c.set_joystick_callback(&joystick_tramp)
+
+// Stop calling the joystick handler.
+clear_on_joystick()
+    joystick_handler = None
+    c.set_joystick_callback(null)

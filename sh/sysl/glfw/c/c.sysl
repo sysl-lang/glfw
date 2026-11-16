@@ -1,0 +1,307 @@
+// GLFW 3, declared verbatim.
+//
+// **The declarations over the library the machine has.** Every name and every convention here is
+// C's: a window is a pointer, a yes is a non-zero `int`, and a failure is reported to the error
+// callback rather than returned. The module above this one turns those into sysl and is what an
+// application imports; nothing here is meant to be called by a program.
+//
+// Each declaration was read out of `GLFW/glfw3.h` rather than remembered, because a signature that
+// disagrees with the header links perfectly and corrupts the call at run time. The records' layouts
+// are checked against the C compiler's at the foot of this file, so a header that moves a field stops
+// the build at the record that moved.
+//
+// **There is no shim.** GLFW has no `static inline` function, no union, no bitfield and no struct
+// the caller allocates for it to fill; every handle is one GLFW allocates and frees. The whole of
+// `glfw3.h` is reachable by declaring it.
+
+module sh.sysl.glfw.c
+@link("glfw")
+@include("GLFW/glfw3.h")
+
+// ## The handles
+//
+// GLFW allocates these, GLFW frees them, and nothing outside the library knows their size.
+
+opaque struct Window
+opaque struct Monitor
+opaque struct Cursor
+
+// ## The records
+
+// `GLFWvidmode` — one mode a monitor can be driven in.
+struct VidMode
+    width: i32
+    height: i32
+    red_bits: i32
+    green_bits: i32
+    blue_bits: i32
+    refresh_rate: i32
+
+// `GLFWgammaramp` — three arrays of `size` 16-bit values, one per channel.
+struct GammaRamp
+    red: *u16
+    green: *u16
+    blue: *u16
+    size: u32
+
+// `GLFWimage` — 8-bit RGBA pixels, left to right, top to bottom.
+struct Image
+    width: i32
+    height: i32
+    pixels: *u8
+
+// `GLFWgamepadstate` — the fifteen buttons and six axes of a mapped gamepad.
+struct GamepadState
+    buttons: [15]u8
+    axes: [6]f32
+
+// The three functions of a `GLFWallocator`, and the allocator itself.
+type AllocateFun = *extern(usize, *u8) -> *u8
+type ReallocateFun = *extern(*u8, usize, *u8) -> *u8
+type DeallocateFun = *extern(*u8, *u8) -> unit
+
+struct Allocator
+    allocate: AllocateFun
+    reallocate: ReallocateFun
+    deallocate: DeallocateFun
+    user: *u8
+
+// ## The callbacks
+//
+// One alias per typedef in the header, so each `set_*_callback` below says its signature once and
+// answers the previous callback in the same type.
+
+type ErrorFun = *extern(i32, *u8) -> unit
+type WindowPosFun = *extern(*Window, i32, i32) -> unit
+type WindowSizeFun = *extern(*Window, i32, i32) -> unit
+type WindowCloseFun = *extern(*Window) -> unit
+type WindowRefreshFun = *extern(*Window) -> unit
+type WindowFocusFun = *extern(*Window, i32) -> unit
+type WindowIconifyFun = *extern(*Window, i32) -> unit
+type WindowMaximizeFun = *extern(*Window, i32) -> unit
+type FramebufferSizeFun = *extern(*Window, i32, i32) -> unit
+type WindowContentScaleFun = *extern(*Window, f32, f32) -> unit
+type MouseButtonFun = *extern(*Window, i32, i32, i32) -> unit
+type CursorPosFun = *extern(*Window, f64, f64) -> unit
+type CursorEnterFun = *extern(*Window, i32) -> unit
+type ScrollFun = *extern(*Window, f64, f64) -> unit
+type KeyFun = *extern(*Window, i32, i32, i32, i32) -> unit
+type CharFun = *extern(*Window, u32) -> unit
+type CharModsFun = *extern(*Window, u32, i32) -> unit
+type DropFun = *extern(*Window, i32, **u8) -> unit
+type MonitorFun = *extern(*Monitor, i32) -> unit
+type JoystickFun = *extern(i32, i32) -> unit
+
+// `GLFWglproc` and `GLFWvkproc`: the address of a function whose signature only the caller knows.
+type GlProc = *extern() -> unit
+type VkProc = *extern() -> unit
+
+// `PFN_vkGetInstanceProcAddr`. Vulkan's handles are pointers to Vulkan's own opaque types, so they
+// are `*u8` here: this package does not declare Vulkan, and a program that does hands its own
+// handles across with `ptr_cast`.
+type VkGetInstanceProcAddr = *extern(*u8, *u8) -> VkProc
+
+// ## Initialisation, version and errors
+
+extern "glfwInit" init() -> i32
+extern "glfwTerminate" terminate()
+extern "glfwInitHint" init_hint(hint: i32, value: i32)
+extern "glfwInitAllocator" init_allocator(allocator: *Allocator)
+extern "glfwInitVulkanLoader" init_vulkan_loader(loader: VkGetInstanceProcAddr)
+extern "glfwGetVersion" get_version(major: *i32, minor: *i32, rev: *i32)
+extern "glfwGetVersionString" get_version_string() -> *u8
+extern "glfwGetError" get_error(description: **u8) -> i32
+extern "glfwSetErrorCallback" set_error_callback(callback: ErrorFun) -> ErrorFun
+extern "glfwGetPlatform" get_platform() -> i32
+extern "glfwPlatformSupported" platform_supported(platform: i32) -> i32
+
+// ## Monitors
+
+extern "glfwGetMonitors" get_monitors(count: *i32) -> **Monitor
+extern "glfwGetPrimaryMonitor" get_primary_monitor() -> *Monitor
+extern "glfwGetMonitorPos" get_monitor_pos(monitor: *Monitor, xpos: *i32, ypos: *i32)
+extern "glfwGetMonitorWorkarea" get_monitor_workarea(monitor: *Monitor, xpos: *i32, ypos: *i32,
+                                                      width: *i32, height: *i32)
+extern "glfwGetMonitorPhysicalSize" get_monitor_physical_size(monitor: *Monitor, width_mm: *i32,
+                                                               height_mm: *i32)
+extern "glfwGetMonitorContentScale" get_monitor_content_scale(monitor: *Monitor, xscale: *f32,
+                                                               yscale: *f32)
+extern "glfwGetMonitorName" get_monitor_name(monitor: *Monitor) -> *u8
+extern "glfwSetMonitorUserPointer" set_monitor_user_pointer(monitor: *Monitor, pointer: *u8)
+extern "glfwGetMonitorUserPointer" get_monitor_user_pointer(monitor: *Monitor) -> *u8
+extern "glfwSetMonitorCallback" set_monitor_callback(callback: MonitorFun) -> MonitorFun
+extern "glfwGetVideoModes" get_video_modes(monitor: *Monitor, count: *i32) -> *VidMode
+extern "glfwGetVideoMode" get_video_mode(monitor: *Monitor) -> *VidMode
+extern "glfwSetGamma" set_gamma(monitor: *Monitor, gamma: f32)
+extern "glfwGetGammaRamp" get_gamma_ramp(monitor: *Monitor) -> *GammaRamp
+extern "glfwSetGammaRamp" set_gamma_ramp(monitor: *Monitor, ramp: *GammaRamp)
+
+// ## Windows
+
+extern "glfwDefaultWindowHints" default_window_hints()
+extern "glfwWindowHint" window_hint(hint: i32, value: i32)
+extern "glfwWindowHintString" window_hint_string(hint: i32, value: *u8)
+extern "glfwCreateWindow" create_window(width: i32, height: i32, title: *u8, monitor: *Monitor,
+                                         share: *Window) -> *Window
+extern "glfwDestroyWindow" destroy_window(window: *Window)
+extern "glfwWindowShouldClose" window_should_close(window: *Window) -> i32
+extern "glfwSetWindowShouldClose" set_window_should_close(window: *Window, value: i32)
+extern "glfwGetWindowTitle" get_window_title(window: *Window) -> *u8
+extern "glfwSetWindowTitle" set_window_title(window: *Window, title: *u8)
+extern "glfwSetWindowIcon" set_window_icon(window: *Window, count: i32, images: *Image)
+extern "glfwGetWindowPos" get_window_pos(window: *Window, xpos: *i32, ypos: *i32)
+extern "glfwSetWindowPos" set_window_pos(window: *Window, xpos: i32, ypos: i32)
+extern "glfwGetWindowSize" get_window_size(window: *Window, width: *i32, height: *i32)
+extern "glfwSetWindowSizeLimits" set_window_size_limits(window: *Window, minwidth: i32,
+                                                         minheight: i32, maxwidth: i32,
+                                                         maxheight: i32)
+extern "glfwSetWindowAspectRatio" set_window_aspect_ratio(window: *Window, numer: i32, denom: i32)
+extern "glfwSetWindowSize" set_window_size(window: *Window, width: i32, height: i32)
+extern "glfwGetFramebufferSize" get_framebuffer_size(window: *Window, width: *i32, height: *i32)
+extern "glfwGetWindowFrameSize" get_window_frame_size(window: *Window, left: *i32, top: *i32,
+                                                       right: *i32, bottom: *i32)
+extern "glfwGetWindowContentScale" get_window_content_scale(window: *Window, xscale: *f32,
+                                                             yscale: *f32)
+extern "glfwGetWindowOpacity" get_window_opacity(window: *Window) -> f32
+extern "glfwSetWindowOpacity" set_window_opacity(window: *Window, opacity: f32)
+extern "glfwIconifyWindow" iconify_window(window: *Window)
+extern "glfwRestoreWindow" restore_window(window: *Window)
+extern "glfwMaximizeWindow" maximize_window(window: *Window)
+extern "glfwShowWindow" show_window(window: *Window)
+extern "glfwHideWindow" hide_window(window: *Window)
+extern "glfwFocusWindow" focus_window(window: *Window)
+extern "glfwRequestWindowAttention" request_window_attention(window: *Window)
+extern "glfwGetWindowMonitor" get_window_monitor(window: *Window) -> *Monitor
+extern "glfwSetWindowMonitor" set_window_monitor(window: *Window, monitor: *Monitor, xpos: i32,
+                                                  ypos: i32, width: i32, height: i32,
+                                                  refresh_rate: i32)
+extern "glfwGetWindowAttrib" get_window_attrib(window: *Window, attrib: i32) -> i32
+extern "glfwSetWindowAttrib" set_window_attrib(window: *Window, attrib: i32, value: i32)
+extern "glfwSetWindowUserPointer" set_window_user_pointer(window: *Window, pointer: *u8)
+extern "glfwGetWindowUserPointer" get_window_user_pointer(window: *Window) -> *u8
+
+extern "glfwSetWindowPosCallback" set_window_pos_callback(window: *Window,
+                                                           callback: WindowPosFun) -> WindowPosFun
+extern "glfwSetWindowSizeCallback" set_window_size_callback(window: *Window,
+                                                             callback: WindowSizeFun) -> WindowSizeFun
+extern "glfwSetWindowCloseCallback" set_window_close_callback(window: *Window,
+                                                               callback: WindowCloseFun) -> WindowCloseFun
+extern "glfwSetWindowRefreshCallback" set_window_refresh_callback(window: *Window,
+                                                                   callback: WindowRefreshFun) -> WindowRefreshFun
+extern "glfwSetWindowFocusCallback" set_window_focus_callback(window: *Window,
+                                                               callback: WindowFocusFun) -> WindowFocusFun
+extern "glfwSetWindowIconifyCallback" set_window_iconify_callback(window: *Window,
+                                                                   callback: WindowIconifyFun) -> WindowIconifyFun
+extern "glfwSetWindowMaximizeCallback" set_window_maximize_callback(window: *Window,
+                                                                     callback: WindowMaximizeFun) -> WindowMaximizeFun
+extern "glfwSetFramebufferSizeCallback" set_framebuffer_size_callback(window: *Window,
+                                                                       callback: FramebufferSizeFun) -> FramebufferSizeFun
+extern "glfwSetWindowContentScaleCallback" set_window_content_scale_callback(window: *Window,
+                                                                             callback: WindowContentScaleFun) -> WindowContentScaleFun
+
+// ## Events
+
+extern "glfwPollEvents" poll_events()
+extern "glfwWaitEvents" wait_events()
+extern "glfwWaitEventsTimeout" wait_events_timeout(timeout: f64)
+extern "glfwPostEmptyEvent" post_empty_event()
+
+// ## Input
+
+extern "glfwGetInputMode" get_input_mode(window: *Window, mode: i32) -> i32
+extern "glfwSetInputMode" set_input_mode(window: *Window, mode: i32, value: i32)
+extern "glfwRawMouseMotionSupported" raw_mouse_motion_supported() -> i32
+extern "glfwGetKeyName" get_key_name(key: i32, scancode: i32) -> *u8
+extern "glfwGetKeyScancode" get_key_scancode(key: i32) -> i32
+extern "glfwGetKey" get_key(window: *Window, key: i32) -> i32
+extern "glfwGetMouseButton" get_mouse_button(window: *Window, button: i32) -> i32
+extern "glfwGetCursorPos" get_cursor_pos(window: *Window, xpos: *f64, ypos: *f64)
+extern "glfwSetCursorPos" set_cursor_pos(window: *Window, xpos: f64, ypos: f64)
+extern "glfwCreateCursor" create_cursor(image: *Image, xhot: i32, yhot: i32) -> *Cursor
+extern "glfwCreateStandardCursor" create_standard_cursor(shape: i32) -> *Cursor
+extern "glfwDestroyCursor" destroy_cursor(cursor: *Cursor)
+extern "glfwSetCursor" set_cursor(window: *Window, cursor: *Cursor)
+
+extern "glfwSetKeyCallback" set_key_callback(window: *Window, callback: KeyFun) -> KeyFun
+extern "glfwSetCharCallback" set_char_callback(window: *Window, callback: CharFun) -> CharFun
+extern "glfwSetCharModsCallback" set_char_mods_callback(window: *Window,
+                                                         callback: CharModsFun) -> CharModsFun
+extern "glfwSetMouseButtonCallback" set_mouse_button_callback(window: *Window,
+                                                               callback: MouseButtonFun) -> MouseButtonFun
+extern "glfwSetCursorPosCallback" set_cursor_pos_callback(window: *Window,
+                                                           callback: CursorPosFun) -> CursorPosFun
+extern "glfwSetCursorEnterCallback" set_cursor_enter_callback(window: *Window,
+                                                               callback: CursorEnterFun) -> CursorEnterFun
+extern "glfwSetScrollCallback" set_scroll_callback(window: *Window, callback: ScrollFun) -> ScrollFun
+extern "glfwSetDropCallback" set_drop_callback(window: *Window, callback: DropFun) -> DropFun
+
+// ## Joysticks and gamepads
+
+extern "glfwJoystickPresent" joystick_present(jid: i32) -> i32
+extern "glfwGetJoystickAxes" get_joystick_axes(jid: i32, count: *i32) -> *f32
+extern "glfwGetJoystickButtons" get_joystick_buttons(jid: i32, count: *i32) -> *u8
+extern "glfwGetJoystickHats" get_joystick_hats(jid: i32, count: *i32) -> *u8
+extern "glfwGetJoystickName" get_joystick_name(jid: i32) -> *u8
+extern "glfwGetJoystickGUID" get_joystick_guid(jid: i32) -> *u8
+extern "glfwSetJoystickUserPointer" set_joystick_user_pointer(jid: i32, pointer: *u8)
+extern "glfwGetJoystickUserPointer" get_joystick_user_pointer(jid: i32) -> *u8
+extern "glfwJoystickIsGamepad" joystick_is_gamepad(jid: i32) -> i32
+extern "glfwSetJoystickCallback" set_joystick_callback(callback: JoystickFun) -> JoystickFun
+extern "glfwUpdateGamepadMappings" update_gamepad_mappings(mappings: *u8) -> i32
+extern "glfwGetGamepadName" get_gamepad_name(jid: i32) -> *u8
+extern "glfwGetGamepadState" get_gamepad_state(jid: i32, state: *GamepadState) -> i32
+
+// ## Clipboard and time
+
+extern "glfwSetClipboardString" set_clipboard_string(window: *Window, text: *u8)
+extern "glfwGetClipboardString" get_clipboard_string(window: *Window) -> *u8
+extern "glfwGetTime" get_time() -> f64
+extern "glfwSetTime" set_time(time: f64)
+extern "glfwGetTimerValue" get_timer_value() -> u64
+extern "glfwGetTimerFrequency" get_timer_frequency() -> u64
+
+// ## Contexts
+
+extern "glfwMakeContextCurrent" make_context_current(window: *Window)
+extern "glfwGetCurrentContext" get_current_context() -> *Window
+extern "glfwSwapBuffers" swap_buffers(window: *Window)
+extern "glfwSwapInterval" swap_interval(interval: i32)
+extern "glfwExtensionSupported" extension_supported(extension: *u8) -> i32
+extern "glfwGetProcAddress" get_proc_address(procname: *u8) -> GlProc
+
+// ## Vulkan
+//
+// The header declares the last three only when a Vulkan header came first, since they name
+// Vulkan's types; the library exports all five regardless. `VkSurfaceKHR` is a 64-bit handle on
+// every target, which is why the surface comes back through a `*u64`.
+
+extern "glfwVulkanSupported" vulkan_supported() -> i32
+extern "glfwGetRequiredInstanceExtensions" get_required_instance_extensions(count: *u32) -> **u8
+extern "glfwGetInstanceProcAddress" get_instance_proc_address(instance: *u8, procname: *u8) -> VkProc
+extern "glfwGetPhysicalDevicePresentationSupport" get_physical_device_presentation_support(
+    instance: *u8, device: *u8, queuefamily: u32) -> i32
+extern "glfwCreateWindowSurface" create_window_surface(instance: *u8, window: *Window,
+                                                        allocator: *u8, surface: *u64) -> i32
+
+// ## The layouts, checked against the C compiler's
+
+c const
+    SIZEOF_VIDMODE: usize = "sizeof(GLFWvidmode)"
+    SIZEOF_GAMMARAMP: usize = "sizeof(GLFWgammaramp)"
+    OFFSETOF_GAMMARAMP_SIZE: usize = "offsetof(GLFWgammaramp, size)"
+    SIZEOF_IMAGE: usize = "sizeof(GLFWimage)"
+    OFFSETOF_IMAGE_PIXELS: usize = "offsetof(GLFWimage, pixels)"
+    SIZEOF_GAMEPADSTATE: usize = "sizeof(GLFWgamepadstate)"
+    OFFSETOF_GAMEPADSTATE_AXES: usize = "offsetof(GLFWgamepadstate, axes)"
+    SIZEOF_ALLOCATOR: usize = "sizeof(GLFWallocator)"
+    OFFSETOF_ALLOCATOR_USER: usize = "offsetof(GLFWallocator, user)"
+
+@assert(sizeof(VidMode) == SIZEOF_VIDMODE, "VidMode must match GLFWvidmode")
+@assert(sizeof(GammaRamp) == SIZEOF_GAMMARAMP, "GammaRamp must match GLFWgammaramp")
+@assert(offsetof(GammaRamp, size) == OFFSETOF_GAMMARAMP_SIZE, "GLFWgammaramp.size moved")
+@assert(sizeof(Image) == SIZEOF_IMAGE, "Image must match GLFWimage")
+@assert(offsetof(Image, pixels) == OFFSETOF_IMAGE_PIXELS, "GLFWimage.pixels moved")
+@assert(sizeof(GamepadState) == SIZEOF_GAMEPADSTATE, "GamepadState must match GLFWgamepadstate")
+@assert(offsetof(GamepadState, axes) == OFFSETOF_GAMEPADSTATE_AXES, "GLFWgamepadstate.axes moved")
+@assert(sizeof(Allocator) == SIZEOF_ALLOCATOR, "Allocator must match GLFWallocator")
+@assert(offsetof(Allocator, user) == OFFSETOF_ALLOCATOR_USER, "GLFWallocator.user moved")

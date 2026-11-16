@@ -1,0 +1,295 @@
+// GLFW 3: a window, a context or a surface for it, and the input that arrives at it.
+//
+//     import sh.sysl.glfw.{init, window, poll_events, terminate, KEY_ESCAPE}
+//
+//     init()?
+//
+//     val w = window(640, 480, "hello")?
+//
+//     w.on_key((key, _, action, _) -> if key == KEY_ESCAPE then w.set_should_close(true))
+//
+//     while !w.should_close()
+//         poll_events()
+//
+//     w.destroy()
+//     terminate()
+//
+// **This module is what an application imports**; `sh.sysl.glfw.c` is the header declared as C
+// wrote it, and nothing there needs naming by a program.
+//
+// **Every callback is a closure.** GLFW calls back with a window pointer and nothing else, so each
+// `&Window` puts its own address in GLFW's per-window user pointer and one trampoline per callback
+// kind finds its way home through it. The library-wide callbacks (errors, monitors, joysticks) have
+// no handle at all, so their closures live in this module's storage.
+//
+// **A failure is an `Error`**, carrying GLFW's code and its sentence. GLFW reports every failure to
+// the error callback and also keeps the last one for `glfwGetError`; this layer reads the second, so
+// an `on_error` handler and a `Result` see the same failure.
+
+module sh.sysl.glfw
+
+import sh.sysl.glfw.c
+import sysl.text.{cstring, from_cstring}
+
+// ## Version
+
+// A GLFW version, as `version()` answers it about the library that was linked.
+struct Version
+    major: i32
+    minor: i32
+    revision: i32
+
+impl Display for Version
+    display(self, out: *Writer, fmt: FormatSpec) =
+        display_str(s"${self.major}.${self.minor}.${self.revision}", out, fmt)
+
+// The version of the library this program is running against — which may be newer than the header
+// it was compiled with, whose numbers are `VERSION_MAJOR` and the two beside it.
+version() -> Version
+    var major: i32 = 0
+    var minor: i32 = 0
+    var revision: i32 = 0
+
+    c.get_version(&major, &minor, &revision)
+    Version(major, minor, revision)
+
+// The version, and the options the library was built with: "3.4.0 Cocoa NSGL Null EGL OSMesa
+// monotonic dynamic". It may be called before `init`.
+version_string() -> string = from_cstring(c.get_version_string()).unwrap_or("")
+
+// ## Errors
+
+// What went wrong, in GLFW's own categories. `Other` holds a code this binding does not know, which a
+// newer GLFW may add.
+enum ErrorCode
+    NotInitialized
+    NoCurrentContext
+    InvalidEnum
+    InvalidValue
+    OutOfMemory
+    ApiUnavailable
+    VersionUnavailable
+    PlatformError
+    FormatUnavailable
+    NoWindowContext
+    CursorUnavailable
+    FeatureUnavailable
+    FeatureUnimplemented
+    PlatformUnavailable
+    Other(code: i32)
+
+    // GLFW's number for this kind of error.
+    code(self) -> i32
+        self match
+            NotInitialized -> NOT_INITIALIZED
+            NoCurrentContext -> NO_CURRENT_CONTEXT
+            InvalidEnum -> INVALID_ENUM
+            InvalidValue -> INVALID_VALUE
+            OutOfMemory -> OUT_OF_MEMORY
+            ApiUnavailable -> API_UNAVAILABLE
+            VersionUnavailable -> VERSION_UNAVAILABLE
+            PlatformError -> PLATFORM_ERROR
+            FormatUnavailable -> FORMAT_UNAVAILABLE
+            NoWindowContext -> NO_WINDOW_CONTEXT
+            CursorUnavailable -> CURSOR_UNAVAILABLE
+            FeatureUnavailable -> FEATURE_UNAVAILABLE
+            FeatureUnimplemented -> FEATURE_UNIMPLEMENTED
+            PlatformUnavailable -> PLATFORM_UNAVAILABLE
+            Other(n) -> n
+
+    // The kind GLFW's number names.
+    of(code: i32) -> ErrorCode
+        code match
+            NOT_INITIALIZED -> NotInitialized
+            NO_CURRENT_CONTEXT -> NoCurrentContext
+            INVALID_ENUM -> InvalidEnum
+            INVALID_VALUE -> InvalidValue
+            OUT_OF_MEMORY -> OutOfMemory
+            API_UNAVAILABLE -> ApiUnavailable
+            VERSION_UNAVAILABLE -> VersionUnavailable
+            PLATFORM_ERROR -> PlatformError
+            FORMAT_UNAVAILABLE -> FormatUnavailable
+            NO_WINDOW_CONTEXT -> NoWindowContext
+            CURSOR_UNAVAILABLE -> CursorUnavailable
+            FEATURE_UNAVAILABLE -> FeatureUnavailable
+            FEATURE_UNIMPLEMENTED -> FeatureUnimplemented
+            PLATFORM_UNAVAILABLE -> PlatformUnavailable
+            n -> Other(n)
+end ErrorCode
+
+impl Eq for ErrorCode
+    eq(self, other: ErrorCode) -> bool = self.code() == other.code()
+
+// A failure GLFW reported: its kind and the sentence it gave.
+struct Error
+    code: ErrorCode
+    description: string
+
+impl Eq for Error
+    eq(self, other: Error) -> bool = self.code == other.code && self.description == other.description
+
+impl Display for Error
+    display(self, out: *Writer, fmt: FormatSpec) = display_str(self.description, out, fmt)
+
+private error_of(code: i32, description: *u8) -> Error =
+    Error(ErrorCode.of(code), if description == null then "" else from_cstring(description).unwrap_or(""))
+
+// The last error GLFW reported on this thread, and forget it; `None` when there has been none since
+// the last call. It may be called before `init`.
+last_error() -> Option[Error]
+    var d: *u8 = null
+    val code = c.get_error(&d)
+
+    if code == NO_ERROR then None else Some(error_of(code, d))
+
+// The error that should be there after a call that failed. GLFW always records one, so the fallback
+// is only for a library that broke that promise.
+private[glfw] failure() -> Error =
+    last_error().unwrap_or(Error(ErrorCode.PlatformError, "GLFW failed without saying why"))
+
+private var error_handler: Option[&Fn(Error) -> unit] = None
+
+private error_tramp(code: i32, description: *u8)
+    error_handler match
+        Some(f) -> f(error_of(code, description))
+        None -> ()
+
+// Call `cb` with every error GLFW reports from now on, on the thread that caused it. It may be set
+// before `init`, which is the only way to hear why `init` failed as it happens. `last_error` still
+// sees each one too.
+on_error(cb: &Fn(Error) -> unit)
+    error_handler = Some(cb)
+    c.set_error_callback(&error_tramp)
+
+// Stop calling the error handler.
+clear_on_error()
+    error_handler = None
+    c.set_error_callback(null)
+
+// ## Initialisation
+
+// The window systems GLFW can be built for. `Null` draws nowhere and needs no display, which is what
+// makes a headless test of a windowing program possible.
+enum Platform
+    Win32
+    Cocoa
+    Wayland
+    X11
+    Null
+    Other(code: i32)
+
+    code(self) -> i32
+        self match
+            Win32 -> PLATFORM_WIN32
+            Cocoa -> PLATFORM_COCOA
+            Wayland -> PLATFORM_WAYLAND
+            X11 -> PLATFORM_X11
+            Null -> PLATFORM_NULL
+            Other(n) -> n
+
+    of(code: i32) -> Platform
+        code match
+            PLATFORM_WIN32 -> Win32
+            PLATFORM_COCOA -> Cocoa
+            PLATFORM_WAYLAND -> Wayland
+            PLATFORM_X11 -> X11
+            PLATFORM_NULL -> Null
+            n -> Other(n)
+end Platform
+
+impl Eq for Platform
+    eq(self, other: Platform) -> bool = self.code() == other.code()
+
+// Which initialisation the windows a `&Window` was made under belong to. `terminate` destroys every
+// window GLFW holds, so a `&Window` outliving it must not destroy its own a second time — and after
+// a fresh `init` the same pointer may be somebody else's window.
+private[glfw] var era: u64 = 0
+private var initialised = false
+
+private[glfw] current_era() -> Option[u64] = if initialised then Some(era) else None
+
+// Set an initialisation hint — `PLATFORM`, `JOYSTICK_HAT_BUTTONS`, `COCOA_MENUBAR` and the rest of
+// the constants under that heading. It takes effect at the next `init`, and `terminate` does not
+// reset it.
+init_hint(hint: i32, value: i32) = c.init_hint(hint, value)
+
+// Start GLFW. Calling it again while it is running does nothing and answers `Ok`.
+//
+// `Err` names why: `PlatformUnavailable` when no window system could be reached, which is the
+// answer on a machine with no display unless `init_on(Platform.Null)` was asked for instead.
+init() -> Result[unit, Error]
+    if c.init() == 0 then return Err(failure())
+
+    if !initialised
+        era += 1
+        initialised = true
+
+    Ok(())
+
+// Start GLFW on one window system rather than the one it would choose.
+init_on(platform: Platform) -> Result[unit, Error]
+    c.init_hint(PLATFORM, platform.code())
+    init()
+
+// Stop GLFW: every window and cursor it holds is destroyed, and a `&Window` or `&Cursor` still alive
+// becomes inert — its destructor does nothing, and any other method on it traps. Calling it when
+// GLFW is not running does nothing.
+terminate()
+    c.terminate()
+    initialised = false
+
+// Whether GLFW is running: after a successful `init`, until `terminate`.
+is_initialised() -> bool = initialised
+
+// The window system GLFW is running on. `None` before `init`.
+platform() -> Option[Platform]
+    val p = c.get_platform()
+
+    if p == 0 then None else Some(Platform.of(p))
+
+// Whether this library was built with support for `p`. It may be called before `init`, and is what
+// to ask before `init_on`.
+platform_supported(p: Platform) -> bool = c.platform_supported(p.code()) != 0
+
+// ## Time
+
+// Seconds since `init`, or since `set_time` last moved it. 0 before `init`.
+time() -> f64 = c.get_time()
+
+// Move the clock `time` reads. It must be non-negative and under about 584 years.
+set_time(seconds: f64) = c.set_time(seconds)
+
+// The raw counter `time` is computed from, in ticks of `timer_frequency()` a second. Both read 0
+// before `init`.
+timer_value() -> u64 = c.get_timer_value()
+
+// How many ticks of `timer_value` make a second.
+timer_frequency() -> u64 = c.get_timer_frequency()
+
+// ## Events
+
+// Handle every event waiting, calling the callbacks they are for, and return at once.
+poll_events() = c.poll_events()
+
+// Sleep until at least one event arrives, then handle them as `poll_events` does.
+wait_events() = c.wait_events()
+
+// As `wait_events`, but give up after `seconds`.
+wait_events_timeout(seconds: f64) = c.wait_events_timeout(seconds)
+
+// Wake a thread blocked in `wait_events`, from any thread.
+post_empty_event() = c.post_empty_event()
+
+// ## Clipboard
+
+// The clipboard's text, or `None` when it holds none or cannot be read as text.
+clipboard() -> Option[string]
+    val p = c.get_clipboard_string(null)
+
+    if p == null then None else from_cstring(p).ok()
+
+// Replace the clipboard's text. GLFW copies it.
+set_clipboard(text: string)
+    val t = cstring(text)
+
+    c.set_clipboard_string(null, t.ptr)

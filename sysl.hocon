@@ -1,0 +1,37 @@
+// GLFW 3 — windows, OpenGL and Vulkan surfaces, input, monitors, joysticks, time and the clipboard,
+// bound to the library the machine has.
+//
+// This is the block a consumer writes to reach this package:
+//
+//     dependencies {
+//       glfw { git = "github.com/sysl-lang/glfw", version = "0.1.0" }
+//     }
+//
+// **GLFW has to be installed, and so do its headers.** Nothing is vendored: GLFW talks to a window
+// server through each platform's own backend, which no microcontroller has, so carrying its source
+// would buy nothing a board could use.
+//
+//     brew install glfw              # macOS
+//     sudo apt install libglfw3-dev  # Debian / Ubuntu
+
+package {
+  name    = "glfw"
+  version = "0.1.0"
+
+  // Built and tested with this release, and with nothing older.
+  sysl = "0.11.5"
+}
+
+// **`posix`, because GLFW is a hosted library**: it opens a connection to the window server, reads
+// the clock, and starts the platform's event machinery. **`heap`, because the binding allocates**:
+// every C string handed across, every `&Window` and the closures it holds.
+requires {
+  heap  = true
+  posix = true
+
+  // `sh.sysl.glfw.c` and `constants.sysl` ask the C compiler for GLFW's layouts and numbers, so the
+  // header is read at compile time as well as the library at link time. pkg-config answers both.
+  pkg_config {
+    glfw3 = "GLFW 3.4 or later — `brew install glfw` on macOS, Debian's libglfw3-dev"
+  }
+}

@@ -1,0 +1,747 @@
+module sh.sysl.glfw
+@tests
+
+import sh.sysl.glfw.c
+import sysl.buf.{Buf, buf}
+import sysl.text.cstring
+
+// The package's own tests, run against the real GLFW the machine has.
+//
+// **They run headless.** GLFW 3.4 added a `Null` platform that makes windows, monitors, cursors and
+// a clipboard in memory, so every test here starts GLFW on it with `init_on(Platform.Null)` and
+// needs no display, no window server and no session. The window-system answers it gives are its own
+// (one 1920x1080 monitor called "Null SuperNoop 0"), and the tests pin those where they pin anything
+// platform-shaped.
+//
+// **Input cannot be synthesised on the Null platform**, so the key, character, button, pointer,
+// scroll and drop callbacks are checked by calling their trampolines with the window pointer GLFW
+// would have passed — which is exactly the path GLFW takes, from the C call inwards.
+//
+// **Each test starts GLFW and stops it**, so no test depends on another having run.
+
+// A record of what the callbacks were handed, in order.
+private struct Log
+    lines: Buf[string]
+
+    add(*self, line: string) = self.lines.push(line)
+
+private log() -> &Log = Log(buf())
+
+private start()
+    init_on(Platform.Null).expect("GLFW starts on the Null platform")
+
+// A fresh window with no context, which is what the Null platform can make.
+private plain_window(title: string = "glfw test") -> &Window
+    window_hint(CLIENT_API, NO_API)
+
+    window(320, 240, title).expect("a window")
+
+// ## Before init
+
+@test("the version linked is at least the version of the header compiled against")
+gvr_version()
+    val v = version()
+
+    assert_eq(v.major, VERSION_MAJOR, "major")
+    assert(v.minor >= VERSION_MINOR, "minor")
+    assert(version_string().starts_with(s"$v"), s"version_string begins with $v: ${version_string()}")
+
+@test("before init, GLFW answers nothing and says why")
+gbi_before_init()
+    _ = last_error()
+
+    assert(!is_initialised(), "not running yet")
+    assert_eq(time(), 0.0, "the clock reads 0")
+    assert(platform() == None, "no platform")
+    assert(primary_monitor() == None, "no monitor")
+    assert_eq(monitors().len(), 0usize, "no monitors")
+
+    val e = last_error().expect("an error was recorded")
+
+    assert(e.code == ErrorCode.NotInitialized, "NotInitialized")
+    assert_eq(e.description, "The GLFW library is not initialized")
+    assert(last_error() == None, "reading the error clears it")
+
+@test("the error handler hears every error, and stops when cleared")
+ger_error_handler()
+    val l = log()
+
+    on_error((e) -> l.add(s"${e.code.code()} $e"))
+    _ = primary_monitor()
+    _ = time()
+    clear_on_error()
+    _ = primary_monitor()
+
+    assert_eq(l.lines.len(), 2usize, "two errors heard, the third after clearing not")
+    assert_eq(l.lines[0], s"$NOT_INITIALIZED The GLFW library is not initialized")
+
+@test("the timer counter reads 0 before init, and runs forward after")
+gtm_timer()
+    assert_eq(timer_frequency(), 0u64, "no frequency before init")
+    assert_eq(timer_value(), 0u64, "no counter before init")
+    start()
+    assert(timer_frequency() > 0, "a frequency")
+
+    val a = timer_value()
+    val b = timer_value()
+
+    assert(b >= a, "monotonic")
+    assert(a > 0, "a counter")
+    terminate()
+
+@test("the Null platform is supported, and Cocoa is on macOS")
+gps_platform_supported()
+    assert(platform_supported(Platform.Null), "Null")
+
+#if macos
+    assert(platform_supported(Platform.Cocoa), "Cocoa")
+    assert(!platform_supported(Platform.Win32), "not Win32")
+#endif
+
+// ## Init and terminate
+
+@test("init on the Null platform runs GLFW there, and terminate stops it")
+gin_init_terminate()
+    start()
+    assert(is_initialised(), "running")
+    assert(platform() == Some(Platform.Null), "on Null")
+    assert(init().is_ok(), "init again is harmless")
+
+    terminate()
+    assert(!is_initialised(), "stopped")
+    assert(platform() == None, "no platform after terminate")
+    terminate()
+
+@test("init on a platform the library lacks is refused with the reason")
+gin_init_unavailable()
+    _ = last_error()
+
+    val r = init_on(Platform.Win32)
+
+    assert(r.is_err(), "Win32 is not built in on macOS")
+
+    r match
+        Err(e) -> assert(e.code == ErrorCode.PlatformUnavailable, s"PlatformUnavailable: $e")
+        Ok(_) -> ()
+
+    assert(!is_initialised(), "nothing started")
+    init_hint(PLATFORM, ANY_PLATFORM)
+
+@test("the clock starts at init and set_time moves it")
+gtm_time()
+    start()
+
+    val t = time()
+
+    assert(t >= 0.0 && t < 5.0, s"seconds since init: $t")
+    set_time(100.0)
+
+    val u = time()
+
+    assert(u >= 100.0 && u < 105.0, s"moved: $u")
+    terminate()
+    assert_eq(time(), 0.0, "0 again after terminate")
+
+// ## Monitors
+
+@test("the Null platform's one monitor reads as GLFW makes it")
+gmn_monitor()
+    start()
+
+    val ms = monitors()
+
+    assert_eq(ms.len(), 1usize, "one monitor")
+
+    val m = primary_monitor().expect("a primary monitor")
+
+    assert(m == ms[0], "the primary monitor is the first")
+    assert_eq(m.name(), "Null SuperNoop 0")
+    assert(m.pos() == (0, 0), "at the origin")
+    assert(m.workarea() == (0, 10, 1920, 1070), "a 10-pixel menu bar")
+    assert(m.physical_size() == (345, 194), "the physical size")
+    assert(m.content_scale() == (1.0f32, 1.0f32), "unscaled")
+
+    val mode = m.video_mode().expect("a current mode")
+
+    assert_eq(mode.width, 1920, "width")
+    assert_eq(mode.height, 1080, "height")
+    assert_eq(mode.red_bits, 8, "red")
+    assert_eq(mode.green_bits, 8, "green")
+    assert_eq(mode.blue_bits, 8, "blue")
+    assert_eq(mode.refresh_rate, 60, "refresh")
+
+    val modes = m.video_modes()
+
+    assert_eq(modes.len(), 1usize, "one mode")
+    assert_eq(modes[0].width, 1920, "the mode is the current one")
+    terminate()
+
+// GLFW's documentation states the ramp `set_gamma` computes: 256 entries, each
+// `pow(i / 255, 1 / gamma) * 65535 + 0.5`, clamped to 65535. That formula is the oracle here, worked
+// out on this side rather than read back from the library.
+@test("set_gamma builds the ramp GLFW documents, and gamma_ramp copies it out")
+gmn_gamma()
+    start()
+
+    val m = primary_monitor().expect("a monitor")
+
+    m.set_gamma(2.2)
+
+    val r = m.gamma_ramp().expect("a ramp")
+
+    assert_eq(r.red.len(), 256usize, "256 entries")
+    assert_eq(r.green.len(), 256usize, "green too")
+    assert_eq(r.blue.len(), 256usize, "blue too")
+
+    for i in [0usize, 1, 64, 128, 200, 255]
+        val v = (f32(i) / 255.0).pow(1.0 / 2.2) * 65535.0 + 0.5
+        val want = if v > 65535.0 then 65535u16 else u16(v)
+
+        assert_eq(r.red[i], want, s"red[$i]")
+        assert_eq(r.green[i], want, s"green[$i]")
+        assert_eq(r.blue[i], want, s"blue[$i]")
+
+    terminate()
+
+@test("a gamma ramp set is the ramp read back, and mismatched curves are refused")
+gmn_gamma_ramp()
+    start()
+
+    val m = primary_monitor().expect("a monitor")
+    var red: Buf[u16] = buf()
+    var green: Buf[u16] = buf()
+    var blue: Buf[u16] = buf()
+
+    for i in 0..<256
+        red.push(u16(i * 256))
+        green.push(u16(65535 - i * 256))
+        blue.push(u16(i))
+
+    assert(m.set_gamma_ramp(GammaRamp(red, green, blue)), "accepted")
+
+    val back = m.gamma_ramp().expect("a ramp")
+
+    assert_eq(back.red[1], 256u16, "red")
+    assert_eq(back.green[1], 65279u16, "green")
+    assert_eq(back.blue[255], 255u16, "blue")
+    assert_eq(back.red[255], 65280u16, "the last red")
+
+    var short: Buf[u16] = buf()
+
+    short.push(1)
+    assert(!m.set_gamma_ramp(GammaRamp(red, short, blue)), "curves of two lengths")
+    assert(!m.set_gamma_ramp(GammaRamp(buf(), buf(), buf())), "empty curves")
+    assert_eq(m.gamma_ramp().expect("a ramp").red[1], 256u16, "a refused ramp changed nothing")
+    terminate()
+
+@test("the monitor handler is called through GLFW's callback, and not after clearing")
+gmn_monitor_callback()
+    start()
+
+    val l = log()
+    val m = primary_monitor().expect("a monitor")
+
+    on_monitor((mo, ev) -> l.add(s"${mo.name()} ${ev == MonitorEvent.Connected}"))
+    monitor_tramp(m.handle, CONNECTED)
+    monitor_tramp(m.handle, DISCONNECTED)
+    clear_on_monitor()
+    monitor_tramp(m.handle, CONNECTED)
+
+    assert_eq(l.lines.len(), 2usize, "two events")
+    assert_eq(l.lines[0], "Null SuperNoop 0 true")
+    assert_eq(l.lines[1], "Null SuperNoop 0 false")
+    terminate()
+
+// ## Windows
+
+@test("a window is made with its size and title, and reports them")
+gwn_window()
+    start()
+
+    val w = plain_window("hello")
+
+    assert(w.size() == (320, 240), "the size asked for")
+    assert(w.framebuffer_size() == (320, 240), "one pixel a coordinate on Null")
+    assert_eq(w.title(), "hello")
+    assert(!w.should_close(), "not closing")
+    assert(w.monitor() == None, "windowed")
+    assert_eq(w.attrib(VISIBLE), 1, "visible by default")
+    assert_eq(w.attrib(CLIENT_API), NO_API, "no context, as hinted")
+    w.destroy()
+    terminate()
+
+// A title built at run time, so the bytes after it are not a zero by luck; GLFW reads up to one.
+@test("a title that is a slice of a longer string arrives without the rest")
+gwn_title_slice()
+    start()
+
+    val w = plain_window()
+    val long = "renamed window, and then some more"
+
+    w.set_title(long[0..<7])
+    assert_eq(w.title(), "renamed")
+    w.set_title("")
+    assert_eq(w.title(), "", "an empty title")
+    w.destroy()
+    terminate()
+
+@test("set_size and set_pos call their callbacks before they return")
+gwn_size_pos_callbacks()
+    start()
+
+    val w = plain_window()
+    val l = log()
+
+    w.on_size((x, y) -> l.add(s"size $x $y"))
+    w.on_framebuffer_size((x, y) -> l.add(s"fb $x $y"))
+    w.on_pos((x, y) -> l.add(s"pos $x $y"))
+    w.set_size(400, 300)
+    w.set_pos(10, 20)
+
+    assert_eq(l.lines.len(), 3usize, "three calls")
+    assert_eq(l.lines[0], "fb 400 300")
+    assert_eq(l.lines[1], "size 400 300")
+    assert_eq(l.lines[2], "pos 10 20")
+    assert(w.size() == (400, 300), "the new size")
+    assert(w.pos() == (10, 20), "the new position")
+    w.destroy()
+    terminate()
+
+@test("iconify, restore and maximize report through their callbacks and the attributes")
+gwn_state_callbacks()
+    start()
+
+    val w = plain_window()
+    val l = log()
+
+    w.on_iconify((b) -> l.add(s"iconify $b"))
+    w.on_maximize((b) -> l.add(s"maximize $b"))
+    w.iconify()
+    assert_eq(w.attrib(ICONIFIED), 1, "iconified")
+    w.restore()
+    w.maximize()
+    assert_eq(w.attrib(MAXIMIZED), 1, "maximized")
+
+    assert_eq(l.lines.len(), 3usize, "three calls")
+    assert_eq(l.lines[0], "iconify true")
+    assert_eq(l.lines[1], "iconify false")
+    assert_eq(l.lines[2], "maximize true")
+    w.destroy()
+    terminate()
+
+@test("should_close, opacity, attributes and input modes are set and read back")
+gwn_settings()
+    start()
+
+    val w = plain_window()
+
+    w.set_should_close(true)
+    assert(w.should_close(), "closing")
+    w.set_should_close(false)
+    assert(!w.should_close(), "not closing")
+
+    w.set_opacity(0.5)
+    assert_eq(w.opacity(), 0.5f32, "half")
+
+    w.set_attrib(DECORATED, false)
+    assert_eq(w.attrib(DECORATED), 0, "undecorated")
+    w.set_attrib(DECORATED, true)
+    assert_eq(w.attrib(DECORATED), 1, "decorated")
+
+    assert(w.cursor_mode() == CursorMode.Normal, "a normal cursor")
+    w.set_cursor_mode(CursorMode.Hidden)
+    assert(w.cursor_mode() == CursorMode.Hidden, "hidden")
+
+    assert(!w.input_mode(STICKY_KEYS), "not sticky")
+    w.set_input_mode(STICKY_KEYS, true)
+    assert(w.input_mode(STICKY_KEYS), "sticky")
+
+    assert(w.key(KEY_A) == Action.Release, "no key down")
+    assert(w.mouse_button(MOUSE_BUTTON_LEFT) == Action.Release, "no button down")
+    w.destroy()
+    terminate()
+
+@test("a window with no context reports NoWindowContext when made current")
+gwn_no_context()
+    start()
+
+    val w = plain_window()
+
+    _ = last_error()
+    w.make_context_current()
+
+    val e = last_error().expect("an error")
+
+    assert(e.code == ErrorCode.NoWindowContext, s"NoWindowContext: $e")
+    assert(!w.is_current(), "not current")
+    assert(proc_address("glClear") == None, "no function without a context")
+    w.destroy()
+    terminate()
+
+@test("destroy is final and idempotent, and terminate takes every window with it")
+gwn_destroy()
+    start()
+
+    val a = plain_window()
+    val b = plain_window()
+
+    a.destroy()
+    assert(a.is_destroyed(), "destroyed")
+    a.destroy()
+    assert(!b.is_destroyed(), "the other is alive")
+
+    terminate()
+    assert(b.is_destroyed(), "terminate took it")
+    b.destroy()
+
+    start()
+    assert(b.is_destroyed(), "and a fresh init does not bring it back")
+    terminate()
+
+@test("a window dropped without destroy goes with its last reference")
+gwn_drop()
+    start()
+
+    val l = log()
+
+    for _ in 0..<50
+        val w = plain_window()
+
+        w.on_size((x, y) -> l.add("size"))
+        w.set_size(100, 100)
+
+    assert_eq(l.lines.len(), 50usize, "fifty windows came and went, each heard once")
+    terminate()
+
+// ## Input, through the trampolines GLFW calls
+
+@test("a key event reaches the closure with its key, scancode, action and modifiers")
+gin_key()
+    start()
+
+    val w = plain_window()
+    val l = log()
+
+    w.on_key((key, scancode, action, mods) ->
+        l.add(s"$key $scancode ${action.code()} ${mods.shift()} ${mods.control()} ${mods.alt()} ${mods.super()}"))
+    key_tramp(w.raw(), KEY_A, 30, PRESS, MOD_SHIFT | MOD_CONTROL)
+    key_tramp(w.raw(), KEY_ESCAPE, 53, REPEAT, MOD_ALT | MOD_SUPER)
+    key_tramp(w.raw(), KEY_A, 30, RELEASE, 0)
+
+    assert_eq(l.lines.len(), 3usize, "three keys")
+    assert_eq(l.lines[0], s"$KEY_A 30 $PRESS true true false false")
+    assert_eq(l.lines[1], s"$KEY_ESCAPE 53 $REPEAT false false true true")
+    assert_eq(l.lines[2], s"$KEY_A 30 $RELEASE false false false false")
+    w.destroy()
+    terminate()
+
+@test("a typed character arrives as a char, and a code point that is not one is dropped")
+gin_char()
+    start()
+
+    val w = plain_window()
+    val l = log()
+
+    w.on_char((ch) -> l.add(s"$ch"))
+    w.on_char_mods((ch, mods) -> l.add(s"$ch ${mods.caps_lock()} ${mods.num_lock()}"))
+    char_tramp(w.raw(), 0xE9)
+    char_tramp(w.raw(), 0x1F600)
+    char_tramp(w.raw(), 0xD800)
+    char_mods_tramp(w.raw(), 0x41, MOD_CAPS_LOCK)
+    char_mods_tramp(w.raw(), 0x110000, MOD_NUM_LOCK)
+
+    assert_eq(l.lines.len(), 3usize, "the surrogate and the out-of-range one are dropped")
+    assert_eq(l.lines[0], "é")
+    assert_eq(l.lines[1], "😀")
+    assert_eq(l.lines[2], "A true false")
+    w.destroy()
+    terminate()
+
+@test("mouse buttons, motion, entering and scrolling reach their closures")
+gin_mouse()
+    start()
+
+    val w = plain_window()
+    val l = log()
+
+    w.on_mouse_button((b, action, mods) -> l.add(s"button $b ${action.code()} ${mods.bits}"))
+    w.on_cursor_pos((x, y) -> l.add(s"at $x $y"))
+    w.on_cursor_enter((inside) -> l.add(s"enter $inside"))
+    w.on_scroll((x, y) -> l.add(s"scroll $x $y"))
+    button_tramp(w.raw(), MOUSE_BUTTON_RIGHT, PRESS, MOD_SHIFT)
+    cursor_tramp(w.raw(), 1.5, -2.25)
+    enter_tramp(w.raw(), 1)
+    enter_tramp(w.raw(), 0)
+    scroll_tramp(w.raw(), 0.0, -3.5)
+
+    assert_eq(l.lines.len(), 5usize, "five events")
+    assert_eq(l.lines[0], s"button $MOUSE_BUTTON_RIGHT $PRESS $MOD_SHIFT")
+    assert_eq(l.lines[1], "at 1.5 -2.25")
+    assert_eq(l.lines[2], "enter true")
+    assert_eq(l.lines[3], "enter false")
+    assert_eq(l.lines[4], "scroll 0 -3.5")
+    w.destroy()
+    terminate()
+
+@test("dropped paths are copied out as strings, in order")
+gin_drop()
+    start()
+
+    val w = plain_window()
+    val l = log()
+
+    w.on_drop((paths) ->
+        for p in paths
+            l.add(p))
+
+    val a = cstring("/tmp/one file.txt")
+    val b = cstring("/Users/ünïcode/two")
+    var ps: [2]*u8 = [a.ptr, b.ptr]
+
+    drop_tramp(w.raw(), 2, &ps[0])
+    drop_tramp(w.raw(), 0, &ps[0])
+
+    assert_eq(l.lines.len(), 2usize, "two paths, and none for an empty drop")
+    assert_eq(l.lines[0], "/tmp/one file.txt")
+    assert_eq(l.lines[1], "/Users/ünïcode/two")
+    w.destroy()
+    terminate()
+
+@test("clear_callbacks stops every closure, and destroy clears them too")
+gin_clear()
+    start()
+
+    val w = plain_window()
+    val l = log()
+
+    w.on_size((x, y) -> l.add("size"))
+    w.on_key((k, s, a, m) -> l.add("key"))
+    w.clear_callbacks()
+    w.set_size(100, 100)
+    key_tramp(w.raw(), KEY_A, 0, PRESS, 0)
+    assert_eq(l.lines.len(), 0usize, "nothing called")
+
+    w.on_size((x, y) -> l.add("size again"))
+    w.set_size(200, 200)
+    assert_eq(l.lines.len(), 1usize, "a callback set after clearing is called")
+    w.destroy()
+    terminate()
+
+@test("the cursor position is set and read relative to the content area")
+gin_cursor_pos()
+    start()
+
+    val w = plain_window()
+
+    // The Null platform keeps the pointer in whole screen coordinates, so a fraction is dropped
+    // there; a real platform keeps it.
+    w.set_cursor_pos(5.5, 6.0)
+
+    val (x, y) = w.cursor_pos()
+
+    assert_eq(x, 5.0, "x")
+    assert_eq(y, 6.0, "y")
+    w.set_cursor_pos(-3.0, 300.0)
+    assert(w.cursor_pos() == (-3.0, 300.0), "outside the content area too")
+    w.destroy()
+    terminate()
+
+@test("key names follow the layout, and a key has a scancode")
+gin_key_names()
+    start()
+    assert(key_name(KEY_A) == Some("a"), "a")
+    assert(key_name(KEY_ESCAPE) == None, "Escape prints nothing")
+    assert(key_scancode(KEY_A) > 0, "a scancode")
+    assert(key_scancode(KEY_UNKNOWN) == -1, "none for an unknown key")
+    terminate()
+
+// ## Cursors and icons
+
+@test("standard and custom cursors are made, used and dropped")
+gcu_cursors()
+    start()
+
+    val w = plain_window()
+    var px: Buf[u8] = buf()
+
+    for _ in 0..<(16 * 16 * 4)
+        px.push(255)
+
+    val arrow = standard_cursor(CursorShape.Arrow).expect("an arrow")
+    val custom = cursor(Image(16, 16, px.view()), 8, 8).expect("a custom cursor")
+
+    w.set_cursor(Some(arrow))
+    w.set_cursor(Some(custom))
+    w.set_cursor(None)
+    w.destroy()
+    terminate()
+
+@test("an image whose pixels do not match its size is refused before GLFW reads it")
+gcu_short_image()
+    start()
+
+    val w = plain_window()
+    var px: Buf[u8] = buf()
+
+    for _ in 0..<(16 * 16 * 4 - 1)
+        px.push(0)
+
+    cursor(Image(16, 16, px.view())) match
+        Err(e) -> assert(e.code == ErrorCode.InvalidValue, "InvalidValue")
+        Ok(_) -> assert(false, "a short image made a cursor")
+
+    assert(!w.set_icon([Image(16, 16, px.view())]), "a short icon")
+    assert(!w.set_icon([Image(0, 0, px.view()[0..<0])]), "an empty icon")
+
+    px.push(0)
+    assert(w.set_icon([Image(16, 16, px.view())]), "a whole icon")
+    assert(w.set_icon([]), "no icon restores the default")
+    w.destroy()
+    terminate()
+
+// ## Clipboard, joysticks, Vulkan
+
+@test("the clipboard holds what was set, a slice included")
+gcl_clipboard()
+    start()
+
+    val text = "copied text, then garbage"
+
+    set_clipboard(text[0..<11])
+    assert(clipboard() == Some("copied text"), "the slice and no more")
+    set_clipboard("")
+    assert(clipboard() == Some(""), "empty")
+    terminate()
+
+@test("an empty joystick slot answers nothing")
+gjs_absent()
+    start()
+
+    assert(!joystick_present(JOYSTICK_1), "nothing in slot 1")
+    assert_eq(joystick_axes(JOYSTICK_1).len(), 0usize, "no axes")
+    assert_eq(joystick_buttons(JOYSTICK_1).len(), 0usize, "no buttons")
+    assert_eq(joystick_hats(JOYSTICK_1).len(), 0usize, "no hats")
+    assert(joystick_name(JOYSTICK_1) == None, "no name")
+    assert(joystick_guid(JOYSTICK_1) == None, "no GUID")
+    assert(!joystick_is_gamepad(JOYSTICK_1), "not a gamepad")
+    assert(gamepad_name(JOYSTICK_1) == None, "no gamepad name")
+    assert(gamepad_state(JOYSTICK_1).is_none(), "no state")
+    terminate()
+
+@test("gamepad mappings parse, and a bad one is reported as InvalidValue")
+gjs_mappings()
+    start()
+    _ = last_error()
+
+    val good = "03000000de280000ff11000000000000,Steam Virtual Gamepad,a:b0,b:b1,x:b2,y:b3,platform:Mac OS X,"
+
+    assert(update_gamepad_mappings(good), "a mapping in SDL's format")
+    assert(last_error() == None, "and no error")
+
+    // GLFW reads only a line that opens with a hex digit, as a GUID does, so anything else is a
+    // comment and passes in silence.
+    assert(update_gamepad_mappings("# not a mapping"), "a comment line")
+    assert(last_error() == None, "is no error")
+
+    assert(update_gamepad_mappings("deadbeef,too short"), "the call itself succeeds")
+
+    val e = last_error().expect("an error")
+
+    assert(e.code == ErrorCode.InvalidValue, s"InvalidValue: $e")
+    terminate()
+
+    assert(!update_gamepad_mappings(good), "refused before init")
+
+@test("the joystick handler is called through GLFW's callback, and not after clearing")
+gjs_callback()
+    start()
+
+    val l = log()
+
+    on_joystick((jid, ev) -> l.add(s"$jid ${ev == JoystickEvent.Connected}"))
+    joystick_tramp(JOYSTICK_3, CONNECTED)
+    joystick_tramp(JOYSTICK_3, DISCONNECTED)
+    clear_on_joystick()
+    joystick_tramp(JOYSTICK_3, CONNECTED)
+
+    assert_eq(l.lines.len(), 2usize, "two events")
+    assert_eq(l.lines[0], s"$JOYSTICK_3 true")
+    assert_eq(l.lines[1], s"$JOYSTICK_3 false")
+    terminate()
+
+@test("without a Vulkan loader, Vulkan is unsupported and needs no extensions")
+gvk_vulkan()
+    start()
+
+    if !vulkan_supported()
+        assert_eq(required_instance_extensions().len(), 0usize, "no extensions")
+
+    terminate()
+
+// ## The enumerations against GLFW's numbers
+//
+// Each `code` and `of` is a `match` over what the C compiler read out of the header, so a name that
+// does not exist is refused by clang — but that the right variant sits on the right side of an arrow
+// is checked by nothing else. So each is walked both ways.
+
+@test("each error kind maps to its code and back")
+gen_error_codes()
+    val all = [ErrorCode.NotInitialized, ErrorCode.NoCurrentContext, ErrorCode.InvalidEnum,
+               ErrorCode.InvalidValue, ErrorCode.OutOfMemory, ErrorCode.ApiUnavailable,
+               ErrorCode.VersionUnavailable, ErrorCode.PlatformError, ErrorCode.FormatUnavailable,
+               ErrorCode.NoWindowContext, ErrorCode.CursorUnavailable, ErrorCode.FeatureUnavailable,
+               ErrorCode.FeatureUnimplemented, ErrorCode.PlatformUnavailable]
+    val codes = [0x10001, 0x10002, 0x10003, 0x10004, 0x10005, 0x10006, 0x10007, 0x10008, 0x10009,
+                 0x1000A, 0x1000B, 0x1000C, 0x1000D, 0x1000E]
+
+    for i in 0..<all.len
+        assert_eq(all[i].code(), codes[i], s"code $i")
+        assert(ErrorCode.of(codes[i]) == all[i], s"of $i")
+
+    assert(ErrorCode.of(0x20000) == ErrorCode.Other(0x20000), "an unknown code is kept")
+
+@test("each platform maps to its code and back")
+gen_platforms()
+    val all = [Platform.Win32, Platform.Cocoa, Platform.Wayland, Platform.X11, Platform.Null]
+    val codes = [0x60001, 0x60002, 0x60003, 0x60004, 0x60005]
+
+    for i in 0..<all.len
+        assert_eq(all[i].code(), codes[i], s"code $i")
+        assert(Platform.of(codes[i]) == all[i], s"of $i")
+
+@test("actions, cursor modes and cursor shapes are GLFW's numbers")
+gen_input()
+    assert_eq(Action.Release.code(), 0, "release")
+    assert_eq(Action.Press.code(), 1, "press")
+    assert_eq(Action.Repeat.code(), 2, "repeat")
+    assert(Action.of(1) == Action.Press, "of press")
+    assert(Action.of(2) == Action.Repeat, "of repeat")
+    assert(Action.of(0) == Action.Release, "of release")
+
+    val modes = [CursorMode.Normal, CursorMode.Hidden, CursorMode.Disabled, CursorMode.Captured]
+    val mode_codes = [0x34001, 0x34002, 0x34003, 0x34004]
+
+    for i in 0..<modes.len
+        assert_eq(modes[i].code(), mode_codes[i], s"mode $i")
+        assert(CursorMode.of(mode_codes[i]) == modes[i], s"of mode $i")
+
+    val shapes = [CursorShape.Arrow, CursorShape.IBeam, CursorShape.Crosshair,
+                  CursorShape.PointingHand, CursorShape.ResizeEW, CursorShape.ResizeNS,
+                  CursorShape.ResizeNWSE, CursorShape.ResizeNESW, CursorShape.ResizeAll,
+                  CursorShape.NotAllowed]
+
+    for i in 0..<shapes.len
+        assert_eq(shapes[i].code(), 0x36001 + i32(i), s"shape $i")
+
+@test("modifier bits are read one by one")
+gen_mods()
+    val m = Mods(MOD_SHIFT | MOD_SUPER | MOD_NUM_LOCK)
+
+    assert(m.shift() && m.super() && m.num_lock(), "the three set")
+    assert(!m.control() && !m.alt() && !m.caps_lock(), "the three not")
+    assert_eq(MOD_SHIFT, 1, "shift")
+    assert_eq(MOD_CONTROL, 2, "control")
+    assert_eq(MOD_ALT, 4, "alt")
+    assert_eq(MOD_SUPER, 8, "super")
+    assert_eq(MOD_CAPS_LOCK, 16, "caps lock")
+    assert_eq(MOD_NUM_LOCK, 32, "num lock")

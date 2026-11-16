@@ -1,0 +1,43 @@
+// A window that changes colour as the pointer moves, and closes on Escape.
+//
+// OpenGL is reached the way GLFW means it to be: `proc_address` hands back each function's address
+// in the window's context, cast to its own signature. Two functions are all this needs.
+
+import sh.sysl.glfw.{init, terminate, window, window_hint, poll_events, proc_address, swap_interval,
+                     version_string, KEY_ESCAPE, CONTEXT_VERSION_MAJOR, CONTEXT_VERSION_MINOR,
+                     OPENGL_PROFILE, OPENGL_CORE_PROFILE, OPENGL_FORWARD_COMPAT, TRUE, Action}
+import sysl.raw.ptr_cast
+
+const COLOR_BUFFER_BIT: u32 = 0x4000
+
+main()
+    print(s"GLFW ${version_string()}")
+    init().expect("GLFW starts")
+
+    window_hint(CONTEXT_VERSION_MAJOR, 3)
+    window_hint(CONTEXT_VERSION_MINOR, 3)
+    window_hint(OPENGL_PROFILE, OPENGL_CORE_PROFILE)
+    window_hint(OPENGL_FORWARD_COMPAT, TRUE)
+
+    val w = window(640, 480, "sysl + GLFW").expect("a window")
+
+    w.make_context_current()
+    swap_interval(1)
+
+    val clear_color: *extern(f32, f32, f32, f32) -> unit = ptr_cast(proc_address("glClearColor").expect("glClearColor"))
+    val clear: *extern(u32) -> unit = ptr_cast(proc_address("glClear").expect("glClear"))
+
+    w.on_key((key, _, action, _) ->
+        if key == KEY_ESCAPE && action == Action.Press then w.set_should_close(true))
+
+    while !w.should_close()
+        val (x, y) = w.cursor_pos()
+        val (width, height) = w.size()
+
+        clear_color(f32(x) / f32(width), f32(y) / f32(height), 0.5, 1.0)
+        clear(COLOR_BUFFER_BIT)
+        w.swap_buffers()
+        poll_events()
+
+    w.destroy()
+    terminate()

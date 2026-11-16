@@ -1,0 +1,162 @@
+// Monitors: what is connected, where it sits on the desktop, and the modes it can be driven in.
+//
+// **A `Monitor` is a plain value over GLFW's pointer, with no destructor**, because GLFW owns every
+// monitor and frees it itself when it is disconnected or at `terminate`. A `Monitor` kept past
+// either is a pointer to nothing, exactly as in C; `monitors()` again is how a program learns the
+// current set.
+
+module sh.sysl.glfw
+
+import sh.sysl.glfw.c
+import sysl.buf.{Buf, buf}
+import sysl.text.from_cstring
+
+// One way a monitor can be driven.
+type VidMode = c.VidMode
+
+// A monitor's gamma ramp: one response curve per channel, all three of one length.
+struct GammaRamp
+    red: Buf[u16]
+    green: Buf[u16]
+    blue: Buf[u16]
+
+// A connected monitor.
+struct Monitor
+    private[glfw] handle: *c.Monitor
+
+    // The monitor's human-readable name, which is not unique.
+    name(self) -> string = from_cstring(c.get_monitor_name(self.handle)).unwrap_or("")
+
+    // Where the monitor's top-left corner sits on the virtual desktop, in screen coordinates.
+    pos(self) -> (i32, i32)
+        var x: i32 = 0
+        var y: i32 = 0
+
+        c.get_monitor_pos(self.handle, &x, &y)
+        (x, y)
+
+    // The part of the monitor not taken by a menu bar, task bar or dock: x, y, width, height.
+    workarea(self) -> (i32, i32, i32, i32)
+        var x: i32 = 0
+        var y: i32 = 0
+        var w: i32 = 0
+        var h: i32 = 0
+
+        c.get_monitor_workarea(self.handle, &x, &y, &w, &h)
+        (x, y, w, h)
+    end workarea
+
+    // The size of the display area in millimetres, as the monitor reports it (often wrongly).
+    physical_size(self) -> (i32, i32)
+        var w: i32 = 0
+        var h: i32 = 0
+
+        c.get_monitor_physical_size(self.handle, &w, &h)
+        (w, h)
+
+    // The ratio of the monitor's DPI to the platform's default: 2.0 on a Retina display.
+    content_scale(self) -> (f32, f32)
+        var x: f32 = 0
+        var y: f32 = 0
+
+        c.get_monitor_content_scale(self.handle, &x, &y)
+        (x, y)
+
+    // The mode the monitor is in now.
+    video_mode(self) -> Option[VidMode]
+        val m = c.get_video_mode(self.handle)
+
+        if m == null then None else Some(*m)
+
+    // Every mode the monitor supports, smallest first.
+    video_modes(self) -> Buf[VidMode]
+        var n: i32 = 0
+        val modes = c.get_video_modes(self.handle, &n)
+        var out: Buf[VidMode] = buf()
+
+        if modes != null
+            for i in 0..<usize(n)
+                out.push(modes[i])
+
+        out
+    end video_modes
+
+    // Set a gamma ramp computed from the exponent `gamma`, which must be positive and finite.
+    set_gamma(self, gamma: f32) = c.set_gamma(self.handle, gamma)
+
+    // The current gamma ramp, copied out of GLFW's storage. `None` where the platform has none
+    // (Wayland, which emits `FeatureUnavailable`).
+    gamma_ramp(self) -> Option[GammaRamp]
+        val r = c.get_gamma_ramp(self.handle)
+
+        if r == null then return None
+
+        var red: Buf[u16] = buf()
+        var green: Buf[u16] = buf()
+        var blue: Buf[u16] = buf()
+
+        for i in 0..<usize(r.size)
+            red.push(r.red[i])
+            green.push(r.green[i])
+            blue.push(r.blue[i])
+
+        Some(GammaRamp(red, green, blue))
+    end gamma_ramp
+
+    // Set the gamma ramp. The three curves must be of one length, which `false` answers otherwise
+    // without asking GLFW; GLFW copies them.
+    set_gamma_ramp(self, ramp: GammaRamp) -> bool
+        val n = ramp.red.len()
+
+        if n == 0 || ramp.green.len() != n || ramp.blue.len() != n then return false
+
+        var raw = c.GammaRamp(&ramp.red[0], &ramp.green[0], &ramp.blue[0], u32(n))
+
+        c.set_gamma_ramp(self.handle, &raw)
+        true
+    end set_gamma_ramp
+end Monitor
+
+impl Eq for Monitor
+    eq(self, other: Monitor) -> bool = self.handle == other.handle
+
+// Every connected monitor, the primary one first. Empty before `init`.
+monitors() -> Buf[Monitor]
+    var n: i32 = 0
+    val list = c.get_monitors(&n)
+    var out: Buf[Monitor] = buf()
+
+    if list != null
+        for i in 0..<usize(n)
+            out.push(Monitor(list[i]))
+
+    out
+
+// The monitor the platform calls primary, or `None` before `init` or with nothing connected.
+primary_monitor() -> Option[Monitor]
+    val m = c.get_primary_monitor()
+
+    if m == null then None else Some(Monitor(m))
+
+// A monitor was plugged in, or unplugged. A disconnected monitor's name and the like may still be
+// read inside the callback, and not after.
+enum MonitorEvent
+    Connected
+    Disconnected
+
+private var monitor_handler: Option[&Fn(Monitor, MonitorEvent) -> unit] = None
+
+private[glfw] monitor_tramp(m: *c.Monitor, event: i32)
+    monitor_handler match
+        Some(f) -> f(Monitor(m), if event == CONNECTED then MonitorEvent.Connected else MonitorEvent.Disconnected)
+        None -> ()
+
+// Call `cb` whenever a monitor is connected or disconnected; it runs inside `poll_events`.
+on_monitor(cb: &Fn(Monitor, MonitorEvent) -> unit)
+    monitor_handler = Some(cb)
+    c.set_monitor_callback(&monitor_tramp)
+
+// Stop calling the monitor handler.
+clear_on_monitor()
+    monitor_handler = None
+    c.set_monitor_callback(null)

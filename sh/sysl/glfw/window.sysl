@@ -1,0 +1,583 @@
+// Windows: making one, moving it, asking about it, and hearing what happens to it.
+//
+// **A `&Window` is the window**, destroyed when its last reference goes or at `destroy`, whichever
+// comes first. Its address sits in GLFW's per-window user pointer, which is how each trampoline below
+// finds the closure to call — so the binding owns that pointer, and `glfwSetWindowUserPointer` is not
+// offered: a closure captures whatever a program would have put there.
+//
+// **A closure that captures its own window keeps the window alive**, a cycle counting cannot see. A
+// window a program means to be rid of is `destroy`ed, which drops every callback and with it the
+// cycle; a window with no such callback goes on its own.
+//
+// **Every callback runs inside `poll_events`, `wait_events` or a call that changes the window**
+// (`set_size` reports the new size before it returns), on the main thread.
+
+module sh.sysl.glfw
+
+import sh.sysl.glfw.c
+import sysl.buf.{Buf, buf}
+import sysl.raw.ptr_cast
+import sysl.text.{cstring, from_cstring, char_from_u32}
+
+// The address of an OpenGL function, as `proc_address` answers it; cast to the function's own
+// `*extern` signature before calling it.
+type GlProc = c.GlProc
+
+// Reset every window hint to its default.
+default_window_hints() = c.default_window_hints()
+
+// Set a hint for the next `window` — `RESIZABLE`, `CLIENT_API`, `CONTEXT_VERSION_MAJOR` and the rest
+// of the constants under the hint headings. Hints stay set until changed or reset.
+window_hint(hint: i32, value: i32) = c.window_hint(hint, value)
+
+// Set a hint whose value is text: `COCOA_FRAME_NAME`, `X11_CLASS_NAME`, `WAYLAND_APP_ID`. GLFW copies
+// it.
+window_hint_string(hint: i32, value: string)
+    val t = cstring(value)
+
+    c.window_hint_string(hint, t.ptr)
+
+// A window and, unless `CLIENT_API` was hinted to `NO_API`, an OpenGL context for it.
+//
+// `monitor` makes it full screen on that monitor; `share` names a window whose context's objects the
+// new context shares. `Err` says why GLFW refused — no display, a context version the driver lacks,
+// GLFW not running.
+window(width: i32, height: i32, title: string, monitor: Option[Monitor] = None,
+       share: Option[&Window] = None) -> Result[&Window, Error]
+    val t = cstring(title)
+    val m = monitor match
+        Some(x) -> x.handle
+        None -> null
+    val s = share match
+        Some(x) -> x.raw()
+        None -> null
+    val h = c.create_window(width, height, t.ptr, m, s)
+
+    if h == null then return Err(failure())
+
+    val w = Window(h, era, None, None, None, None, None, None, None, None, None, None, None, None,
+                   None, None, None, None, None)
+
+    c.set_window_user_pointer(h, ptr_cast(&*w))
+    Ok(w)
+end window
+
+/** A window. Reached through `&Window`, alive from `window()` until `destroy`, its last reference
+ * going, or `terminate`.
+ */
+struct Window
+    private handle: *c.Window
+    private era: u64
+
+    private pos_cb: Option[&Fn(i32, i32) -> unit]
+    private size_cb: Option[&Fn(i32, i32) -> unit]
+    private close_cb: Option[&Fn() -> unit]
+    private refresh_cb: Option[&Fn() -> unit]
+    private focus_cb: Option[&Fn(bool) -> unit]
+    private iconify_cb: Option[&Fn(bool) -> unit]
+    private maximize_cb: Option[&Fn(bool) -> unit]
+    private framebuffer_cb: Option[&Fn(i32, i32) -> unit]
+    private scale_cb: Option[&Fn(f32, f32) -> unit]
+    private key_cb: Option[&Fn(i32, i32, Action, Mods) -> unit]
+    private char_cb: Option[&Fn(char) -> unit]
+    private char_mods_cb: Option[&Fn(char, Mods) -> unit]
+    private button_cb: Option[&Fn(i32, Action, Mods) -> unit]
+    private cursor_cb: Option[&Fn(f64, f64) -> unit]
+    private enter_cb: Option[&Fn(bool) -> unit]
+    private scroll_cb: Option[&Fn(f64, f64) -> unit]
+    private drop_cb: Option[&Fn(Buf[string]) -> unit]
+
+    // GLFW's pointer. **A destroyed window traps here** rather than handing GLFW a pointer it has
+    // freed, which it would read without checking.
+    private[glfw] raw(&self) -> *c.Window
+        if self.handle == null || current_era() != Some(self.era)
+            panic("this GLFW window has been destroyed")
+
+        self.handle
+
+    // Destroy the window now, and drop every callback it holds. Destroying a destroyed window, or
+    // one `terminate` already took, does nothing.
+    destroy(&self)
+        if self.handle != null && current_era() == Some(self.era) then c.destroy_window(self.handle)
+
+        self.handle = null
+        self.clear_callbacks()
+
+    // Whether `destroy` has run, or `terminate` has taken the window.
+    is_destroyed(&self) -> bool = self.handle == null || current_era() != Some(self.era)
+
+    // ## State
+
+    // Whether the user asked to close the window, or `set_should_close(true)` did.
+    should_close(&self) -> bool = c.window_should_close(self.raw()) != 0
+
+    set_should_close(&self, value: bool) = c.set_window_should_close(self.raw(), glfw_bool(value))
+
+    title(&self) -> string = from_cstring(c.get_window_title(self.raw())).unwrap_or("")
+
+    set_title(&self, title: string)
+        val t = cstring(title)
+
+        c.set_window_title(self.raw(), t.ptr)
+
+    // Set the window's icon from candidate images; the platform picks the size closest to the one
+    // it wants. Empty restores the default. `false` when an image's pixels do not match its size.
+    // macOS has no per-window icon and reports `FeatureUnavailable`.
+    set_icon(&self, images: []const Image) -> bool
+        var raws: Buf[c.Image] = buf()
+
+        for im in images
+            if !im.complete() then return false
+
+            raws.push(im.raw())
+
+        c.set_window_icon(self.raw(), i32(raws.len()), if raws.len() == 0 then null else &raws[0])
+        true
+    end set_icon
+
+    // The content area's top-left corner, in screen coordinates.
+    pos(&self) -> (i32, i32)
+        var x: i32 = 0
+        var y: i32 = 0
+
+        c.get_window_pos(self.raw(), &x, &y)
+        (x, y)
+
+    set_pos(&self, x: i32, y: i32) = c.set_window_pos(self.raw(), x, y)
+
+    // The content area's size, in screen coordinates.
+    size(&self) -> (i32, i32)
+        var w: i32 = 0
+        var h: i32 = 0
+
+        c.get_window_size(self.raw(), &w, &h)
+        (w, h)
+
+    set_size(&self, width: i32, height: i32) = c.set_window_size(self.raw(), width, height)
+
+    // Bound how small and how large the user may make the window; `DONT_CARE` for no bound.
+    set_size_limits(&self, min_width: i32, min_height: i32, max_width: i32, max_height: i32) =
+        c.set_window_size_limits(self.raw(), min_width, min_height, max_width, max_height)
+
+    // Hold the content area to `numer:denom`, or release it with `DONT_CARE` for both.
+    set_aspect_ratio(&self, numer: i32, denom: i32) = c.set_window_aspect_ratio(self.raw(), numer, denom)
+
+    // The framebuffer's size in pixels, which on a high-DPI display is larger than `size`.
+    framebuffer_size(&self) -> (i32, i32)
+        var w: i32 = 0
+        var h: i32 = 0
+
+        c.get_framebuffer_size(self.raw(), &w, &h)
+        (w, h)
+
+    // How far the decorations reach past the content area: left, top, right, bottom.
+    frame_size(&self) -> (i32, i32, i32, i32)
+        var l: i32 = 0
+        var t: i32 = 0
+        var r: i32 = 0
+        var b: i32 = 0
+
+        c.get_window_frame_size(self.raw(), &l, &t, &r, &b)
+        (l, t, r, b)
+    end frame_size
+
+    content_scale(&self) -> (f32, f32)
+        var x: f32 = 0
+        var y: f32 = 0
+
+        c.get_window_content_scale(self.raw(), &x, &y)
+        (x, y)
+
+    // The whole window's opacity, 0 to 1.
+    opacity(&self) -> f32 = c.get_window_opacity(self.raw())
+
+    set_opacity(&self, opacity: f32) = c.set_window_opacity(self.raw(), opacity)
+
+    iconify(&self) = c.iconify_window(self.raw())
+    restore(&self) = c.restore_window(self.raw())
+    maximize(&self) = c.maximize_window(self.raw())
+    show(&self) = c.show_window(self.raw())
+    hide(&self) = c.hide_window(self.raw())
+    focus(&self) = c.focus_window(self.raw())
+    request_attention(&self) = c.request_window_attention(self.raw())
+
+    // The monitor this window is full screen on, or `None` for a window in windowed mode.
+    monitor(&self) -> Option[Monitor]
+        val m = c.get_window_monitor(self.raw())
+
+        if m == null then None else Some(Monitor(m))
+
+    // Make the window full screen on `monitor` at `width` by `height` and `refresh_rate`
+    // (`DONT_CARE` for the monitor's own), or, with `None`, windowed at `(x, y)` and that size.
+    set_monitor(&self, monitor: Option[Monitor], x: i32, y: i32, width: i32, height: i32,
+                refresh_rate: i32 = DONT_CARE)
+        val m = monitor match
+            Some(mo) -> mo.handle
+            None -> null
+
+        c.set_window_monitor(self.raw(), m, x, y, width, height, refresh_rate)
+
+    // A window attribute — `FOCUSED`, `VISIBLE`, `CONTEXT_VERSION_MAJOR` and the rest.
+    attrib(&self, attrib: i32) -> i32 = c.get_window_attrib(self.raw(), attrib)
+
+    // Change one of the five attributes that may change after creation: `DECORATED`, `RESIZABLE`,
+    // `FLOATING`, `AUTO_ICONIFY`, `FOCUS_ON_SHOW` — and `MOUSE_PASSTHROUGH`.
+    set_attrib(&self, attrib: i32, value: bool) = c.set_window_attrib(self.raw(), attrib, glfw_bool(value))
+
+    // ## Input
+
+    // The last action of a `KEY_*` on this window: `Press` or `Release`.
+    key(&self, key: i32) -> Action = Action.of(c.get_key(self.raw(), key))
+
+    // The last action of a `MOUSE_BUTTON_*` on this window.
+    mouse_button(&self, button: i32) -> Action = Action.of(c.get_mouse_button(self.raw(), button))
+
+    // The pointer's position relative to the content area's top-left corner, in screen coordinates.
+    cursor_pos(&self) -> (f64, f64)
+        var x: f64 = 0
+        var y: f64 = 0
+
+        c.get_cursor_pos(self.raw(), &x, &y)
+        (x, y)
+
+    set_cursor_pos(&self, x: f64, y: f64) = c.set_cursor_pos(self.raw(), x, y)
+
+    // Show `cursor` over the content area, or the default arrow with `None`. GLFW does not hold a
+    // reference: keep the `&Cursor` alive while it is in use.
+    set_cursor(&self, cursor: Option[&Cursor])
+        val h = cursor match
+            Some(cu) -> cu.handle
+            None -> null
+
+        c.set_cursor(self.raw(), h)
+
+    cursor_mode(&self) -> CursorMode = CursorMode.of(c.get_input_mode(self.raw(), CURSOR))
+
+    set_cursor_mode(&self, mode: CursorMode) = c.set_input_mode(self.raw(), CURSOR, mode.code())
+
+    // One of the yes-or-no input modes: `STICKY_KEYS`, `STICKY_MOUSE_BUTTONS`, `LOCK_KEY_MODS`,
+    // `RAW_MOUSE_MOTION`, `UNLIMITED_MOUSE_BUTTONS`.
+    input_mode(&self, mode: i32) -> bool = c.get_input_mode(self.raw(), mode) != 0
+
+    set_input_mode(&self, mode: i32, value: bool) = c.set_input_mode(self.raw(), mode, glfw_bool(value))
+
+    // ## Context
+
+    // Make this window's context current on the calling thread.
+    make_context_current(&self) = c.make_context_current(self.raw())
+
+    // Whether this window's context is the calling thread's current one.
+    is_current(&self) -> bool = c.get_current_context() == self.raw()
+
+    // Show what was drawn: swap the front and back buffers.
+    swap_buffers(&self) = c.swap_buffers(self.raw())
+
+    // ## Callbacks
+
+    // The window moved; the new position of its content area.
+    on_pos(&self, cb: &Fn(i32, i32) -> unit)
+        self.pos_cb = Some(cb)
+        c.set_window_pos_callback(self.raw(), &pos_tramp)
+
+    // The window was resized; the new size of its content area, in screen coordinates.
+    on_size(&self, cb: &Fn(i32, i32) -> unit)
+        self.size_cb = Some(cb)
+        c.set_window_size_callback(self.raw(), &size_tramp)
+
+    // The user asked to close the window. `should_close` is already true; `set_should_close(false)`
+    // here refuses.
+    on_close(&self, cb: &Fn() -> unit)
+        self.close_cb = Some(cb)
+        c.set_window_close_callback(self.raw(), &close_tramp)
+
+    // The content area needs drawing again.
+    on_refresh(&self, cb: &Fn() -> unit)
+        self.refresh_cb = Some(cb)
+        c.set_window_refresh_callback(self.raw(), &refresh_tramp)
+
+    // The window gained (`true`) or lost input focus.
+    on_focus(&self, cb: &Fn(bool) -> unit)
+        self.focus_cb = Some(cb)
+        c.set_window_focus_callback(self.raw(), &focus_tramp)
+
+    // The window was iconified (`true`) or restored.
+    on_iconify(&self, cb: &Fn(bool) -> unit)
+        self.iconify_cb = Some(cb)
+        c.set_window_iconify_callback(self.raw(), &iconify_tramp)
+
+    // The window was maximized (`true`) or restored.
+    on_maximize(&self, cb: &Fn(bool) -> unit)
+        self.maximize_cb = Some(cb)
+        c.set_window_maximize_callback(self.raw(), &maximize_tramp)
+
+    // The framebuffer was resized; its new size in pixels.
+    on_framebuffer_size(&self, cb: &Fn(i32, i32) -> unit)
+        self.framebuffer_cb = Some(cb)
+        c.set_framebuffer_size_callback(self.raw(), &framebuffer_tramp)
+
+    // The window's content scale changed, as when it moves to a monitor of another DPI.
+    on_content_scale(&self, cb: &Fn(f32, f32) -> unit)
+        self.scale_cb = Some(cb)
+        c.set_window_content_scale_callback(self.raw(), &scale_tramp)
+
+    // A key was pressed, repeated or released: the `KEY_*`, the platform's scancode, what happened,
+    // and the modifiers held.
+    on_key(&self, cb: &Fn(i32, i32, Action, Mods) -> unit)
+        self.key_cb = Some(cb)
+        c.set_key_callback(self.raw(), &key_tramp)
+
+    // A character was typed, after the layout and any input method had their say.
+    on_char(&self, cb: &Fn(char) -> unit)
+        self.char_cb = Some(cb)
+        c.set_char_callback(self.raw(), &char_tramp)
+
+    // A character was typed, with the modifiers held. GLFW marks this one deprecated and keeps it.
+    on_char_mods(&self, cb: &Fn(char, Mods) -> unit)
+        self.char_mods_cb = Some(cb)
+        c.set_char_mods_callback(self.raw(), &char_mods_tramp)
+
+    // A mouse button was pressed or released: the `MOUSE_BUTTON_*`, what happened, the modifiers.
+    on_mouse_button(&self, cb: &Fn(i32, Action, Mods) -> unit)
+        self.button_cb = Some(cb)
+        c.set_mouse_button_callback(self.raw(), &button_tramp)
+
+    // The pointer moved; its position relative to the content area.
+    on_cursor_pos(&self, cb: &Fn(f64, f64) -> unit)
+        self.cursor_cb = Some(cb)
+        c.set_cursor_pos_callback(self.raw(), &cursor_tramp)
+
+    // The pointer entered (`true`) or left the content area.
+    on_cursor_enter(&self, cb: &Fn(bool) -> unit)
+        self.enter_cb = Some(cb)
+        c.set_cursor_enter_callback(self.raw(), &enter_tramp)
+
+    // A wheel or touchpad scrolled, by these offsets.
+    on_scroll(&self, cb: &Fn(f64, f64) -> unit)
+        self.scroll_cb = Some(cb)
+        c.set_scroll_callback(self.raw(), &scroll_tramp)
+
+    // Files were dropped on the window; their paths, copied out of GLFW's storage.
+    on_drop(&self, cb: &Fn(Buf[string]) -> unit)
+        self.drop_cb = Some(cb)
+        c.set_drop_callback(self.raw(), &drop_tramp)
+
+    // Stop every callback and drop the closures, which is what breaks a cycle through one.
+    clear_callbacks(&self)
+        if !self.is_destroyed()
+            c.set_window_pos_callback(self.handle, null)
+            c.set_window_size_callback(self.handle, null)
+            c.set_window_close_callback(self.handle, null)
+            c.set_window_refresh_callback(self.handle, null)
+            c.set_window_focus_callback(self.handle, null)
+            c.set_window_iconify_callback(self.handle, null)
+            c.set_window_maximize_callback(self.handle, null)
+            c.set_framebuffer_size_callback(self.handle, null)
+            c.set_window_content_scale_callback(self.handle, null)
+            c.set_key_callback(self.handle, null)
+            c.set_char_callback(self.handle, null)
+            c.set_char_mods_callback(self.handle, null)
+            c.set_mouse_button_callback(self.handle, null)
+            c.set_cursor_pos_callback(self.handle, null)
+            c.set_cursor_enter_callback(self.handle, null)
+            c.set_scroll_callback(self.handle, null)
+            c.set_drop_callback(self.handle, null)
+
+        self.pos_cb = None
+        self.size_cb = None
+        self.close_cb = None
+        self.refresh_cb = None
+        self.focus_cb = None
+        self.iconify_cb = None
+        self.maximize_cb = None
+        self.framebuffer_cb = None
+        self.scale_cb = None
+        self.key_cb = None
+        self.char_cb = None
+        self.char_mods_cb = None
+        self.button_cb = None
+        self.cursor_cb = None
+        self.enter_cb = None
+        self.scroll_cb = None
+        self.drop_cb = None
+    end clear_callbacks
+end Window
+
+impl Drop for Window
+    drop(self)
+        if self.handle != null && current_era() == Some(self.era) then c.destroy_window(self.handle)
+
+private glfw_bool(b: bool) -> i32 = if b then TRUE else FALSE
+
+// ## The trampolines
+//
+// GLFW hands back the window it was given, and `window` put the address of the sysl `Window` in its
+// user pointer when it was made.
+
+private[glfw] window_of(h: *c.Window) -> *Window = ptr_cast(c.get_window_user_pointer(h))
+
+private pos_tramp(h: *c.Window, x: i32, y: i32)
+    window_of(h).pos_cb match
+        Some(f) -> f(x, y)
+        None -> ()
+
+private size_tramp(h: *c.Window, w: i32, ht: i32)
+    window_of(h).size_cb match
+        Some(f) -> f(w, ht)
+        None -> ()
+
+private close_tramp(h: *c.Window)
+    window_of(h).close_cb match
+        Some(f) -> f()
+        None -> ()
+
+private refresh_tramp(h: *c.Window)
+    window_of(h).refresh_cb match
+        Some(f) -> f()
+        None -> ()
+
+private focus_tramp(h: *c.Window, focused: i32)
+    window_of(h).focus_cb match
+        Some(f) -> f(focused != 0)
+        None -> ()
+
+private iconify_tramp(h: *c.Window, iconified: i32)
+    window_of(h).iconify_cb match
+        Some(f) -> f(iconified != 0)
+        None -> ()
+
+private maximize_tramp(h: *c.Window, maximized: i32)
+    window_of(h).maximize_cb match
+        Some(f) -> f(maximized != 0)
+        None -> ()
+
+private framebuffer_tramp(h: *c.Window, w: i32, ht: i32)
+    window_of(h).framebuffer_cb match
+        Some(f) -> f(w, ht)
+        None -> ()
+
+private scale_tramp(h: *c.Window, x: f32, y: f32)
+    window_of(h).scale_cb match
+        Some(f) -> f(x, y)
+        None -> ()
+
+private[glfw] key_tramp(h: *c.Window, key: i32, scancode: i32, action: i32, mods: i32)
+    window_of(h).key_cb match
+        Some(f) -> f(key, scancode, Action.of(action), Mods(mods))
+        None -> ()
+
+private[glfw] char_tramp(h: *c.Window, codepoint: u32)
+    window_of(h).char_cb match
+        Some(f) -> char_from_u32(codepoint) match
+            Some(ch) -> f(ch)
+            None -> ()
+        None -> ()
+
+private[glfw] char_mods_tramp(h: *c.Window, codepoint: u32, mods: i32)
+    window_of(h).char_mods_cb match
+        Some(f) -> char_from_u32(codepoint) match
+            Some(ch) -> f(ch, Mods(mods))
+            None -> ()
+        None -> ()
+
+private[glfw] button_tramp(h: *c.Window, button: i32, action: i32, mods: i32)
+    window_of(h).button_cb match
+        Some(f) -> f(button, Action.of(action), Mods(mods))
+        None -> ()
+
+private[glfw] cursor_tramp(h: *c.Window, x: f64, y: f64)
+    window_of(h).cursor_cb match
+        Some(f) -> f(x, y)
+        None -> ()
+
+private[glfw] enter_tramp(h: *c.Window, entered: i32)
+    window_of(h).enter_cb match
+        Some(f) -> f(entered != 0)
+        None -> ()
+
+private[glfw] scroll_tramp(h: *c.Window, x: f64, y: f64)
+    window_of(h).scroll_cb match
+        Some(f) -> f(x, y)
+        None -> ()
+
+private[glfw] drop_tramp(h: *c.Window, count: i32, paths: **u8)
+    window_of(h).drop_cb match
+        Some(f) ->
+            var out: Buf[string] = buf()
+
+            for i in 0..<usize(count)
+                out.push(from_cstring(paths[i]).unwrap_or(""))
+
+            f(out)
+        None -> ()
+
+// ## OpenGL, without a window to hand
+
+// Release the calling thread's current context, so no window's is current.
+clear_current_context() = c.make_context_current(null)
+
+// Wait `interval` screen updates between `swap_buffers` calls: 1 for vsync, 0 for none. Needs a
+// current context.
+swap_interval(interval: i32) = c.swap_interval(interval)
+
+// Whether the current context supports the OpenGL or OpenGL ES extension `name`.
+extension_supported(name: string) -> bool
+    val t = cstring(name)
+
+    c.extension_supported(t.ptr) != 0
+
+// The address of the OpenGL function `name` in the current context, or `None` where it has none.
+proc_address(name: string) -> Option[GlProc]
+    val t = cstring(name)
+    val p = c.get_proc_address(t.ptr)
+
+    if p == null then None else Some(p)
+
+// ## Vulkan
+//
+// Vulkan's handles are pointers to Vulkan's own types, which this package does not declare, so they
+// cross as `*u8`; a program using a Vulkan binding hands its handles across with `ptr_cast`.
+
+// The address of a Vulkan function, as `instance_proc_address` answers it.
+type VkProc = c.VkProc
+
+// Whether a Vulkan loader and an ICD were found. Needs `init`.
+vulkan_supported() -> bool = c.vulkan_supported() != 0
+
+// The instance extensions a Vulkan instance needs to make surfaces for GLFW's windows. Empty when
+// Vulkan is not supported.
+required_instance_extensions() -> Buf[string]
+    var n: u32 = 0
+    val p = c.get_required_instance_extensions(&n)
+    var out: Buf[string] = buf()
+
+    if p != null
+        for i in 0..<usize(n)
+            out.push(from_cstring(p[i]).unwrap_or(""))
+
+    out
+
+// `vkGetInstanceProcAddr` through GLFW's loader. `instance` may be null for the global functions.
+instance_proc_address(instance: *u8, name: string) -> Option[VkProc]
+    val t = cstring(name)
+    val p = c.get_instance_proc_address(instance, t.ptr)
+
+    if p == null then None else Some(p)
+
+// Whether queue family `family` of `device` can present to GLFW's windows.
+physical_device_presentation_support(instance: *u8, device: *u8, family: u32) -> bool =
+    c.get_physical_device_presentation_support(instance, device, family) != 0
+
+// Make a `VkSurfaceKHR` for `window`, which must have been made with `CLIENT_API` hinted to
+// `NO_API`. `Err` holds the `VkResult`.
+window_surface(instance: *u8, window: &Window) -> Result[u64, i32]
+    var surface: u64 = 0
+    val r = c.create_window_surface(instance, window.raw(), null, &surface)
+
+    if r == 0 then Ok(surface) else Err(r)
+
+// The type of `vkGetInstanceProcAddr` itself.
+type VkGetInstanceProcAddr = c.VkGetInstanceProcAddr
+
+// Tell GLFW which `vkGetInstanceProcAddr` to use rather than finding the loader itself. Before
+// `init`.
+init_vulkan_loader(loader: VkGetInstanceProcAddr) = c.init_vulkan_loader(loader)
