@@ -11,7 +11,7 @@ import sysl.raw.ptr_cast
 const COLOR_BUFFER_BIT: u32 = 0x4000
 
 main()
-    print(s"GLFW ${version_string()}")
+    println(s"GLFW ${version_string()}")
     init().expect("GLFW starts")
 
     window_hint(CONTEXT_VERSION_MAJOR, 3)
