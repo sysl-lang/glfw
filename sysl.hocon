@@ -4,7 +4,7 @@
 // This is the block a consumer writes to reach this package:
 //
 //     dependencies {
-//       glfw { git = "github.com/sysl-lang/glfw", version = "0.1.0" }
+//       glfw { git = "github.com/sysl-lang/glfw", version = "0.1.1" }
 //     }
 //
 // **GLFW has to be installed, and so do its headers.** Nothing is vendored: GLFW talks to a window
@@ -16,10 +16,10 @@
 
 package {
   name    = "glfw"
-  version = "0.1.0"
+  version = "0.1.1"
 
   // Built and tested with this release, and with nothing older.
-  sysl = "0.11.5"
+  sysl = "0.21.0"
 }
 
 // **`posix`, because GLFW is a hosted library**: it opens a connection to the window server, reads

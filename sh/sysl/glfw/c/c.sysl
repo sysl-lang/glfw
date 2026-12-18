@@ -48,7 +48,7 @@ struct GammaRamp
 struct Image
     width: i32
     height: i32
-    pixels: *u8
+    pixels: *const u8
 
 // `GLFWgamepadstate` — the fifteen buttons and six axes of a mapped gamepad.
 struct GamepadState
@@ -106,7 +106,7 @@ type VkGetInstanceProcAddr = *extern(*u8, *u8) -> VkProc
 extern "glfwInit" init() -> i32
 extern "glfwTerminate" terminate()
 extern "glfwInitHint" init_hint(hint: i32, value: i32)
-extern "glfwInitAllocator" init_allocator(allocator: *Allocator)
+extern "glfwInitAllocator" init_allocator(allocator: *const Allocator)
 extern "glfwInitVulkanLoader" init_vulkan_loader(loader: VkGetInstanceProcAddr)
 extern "glfwGetVersion" get_version(major: *i32, minor: *i32, rev: *i32)
 extern "glfwGetVersionString" get_version_string() -> *u8
@@ -134,21 +134,21 @@ extern "glfwGetVideoModes" get_video_modes(monitor: *Monitor, count: *i32) -> *V
 extern "glfwGetVideoMode" get_video_mode(monitor: *Monitor) -> *VidMode
 extern "glfwSetGamma" set_gamma(monitor: *Monitor, gamma: f32)
 extern "glfwGetGammaRamp" get_gamma_ramp(monitor: *Monitor) -> *GammaRamp
-extern "glfwSetGammaRamp" set_gamma_ramp(monitor: *Monitor, ramp: *GammaRamp)
+extern "glfwSetGammaRamp" set_gamma_ramp(monitor: *Monitor, ramp: *const GammaRamp)
 
 // ## Windows
 
 extern "glfwDefaultWindowHints" default_window_hints()
 extern "glfwWindowHint" window_hint(hint: i32, value: i32)
-extern "glfwWindowHintString" window_hint_string(hint: i32, value: *u8)
-extern "glfwCreateWindow" create_window(width: i32, height: i32, title: *u8, monitor: *Monitor,
+extern "glfwWindowHintString" window_hint_string(hint: i32, value: *const u8)
+extern "glfwCreateWindow" create_window(width: i32, height: i32, title: *const u8, monitor: *Monitor,
                                          share: *Window) -> *Window
 extern "glfwDestroyWindow" destroy_window(window: *Window)
 extern "glfwWindowShouldClose" window_should_close(window: *Window) -> i32
 extern "glfwSetWindowShouldClose" set_window_should_close(window: *Window, value: i32)
 extern "glfwGetWindowTitle" get_window_title(window: *Window) -> *u8
-extern "glfwSetWindowTitle" set_window_title(window: *Window, title: *u8)
-extern "glfwSetWindowIcon" set_window_icon(window: *Window, count: i32, images: *Image)
+extern "glfwSetWindowTitle" set_window_title(window: *Window, title: *const u8)
+extern "glfwSetWindowIcon" set_window_icon(window: *Window, count: i32, images: *const Image)
 extern "glfwGetWindowPos" get_window_pos(window: *Window, xpos: *i32, ypos: *i32)
 extern "glfwSetWindowPos" set_window_pos(window: *Window, xpos: i32, ypos: i32)
 extern "glfwGetWindowSize" get_window_size(window: *Window, width: *i32, height: *i32)
@@ -217,7 +217,7 @@ extern "glfwGetKey" get_key(window: *Window, key: i32) -> i32
 extern "glfwGetMouseButton" get_mouse_button(window: *Window, button: i32) -> i32
 extern "glfwGetCursorPos" get_cursor_pos(window: *Window, xpos: *f64, ypos: *f64)
 extern "glfwSetCursorPos" set_cursor_pos(window: *Window, xpos: f64, ypos: f64)
-extern "glfwCreateCursor" create_cursor(image: *Image, xhot: i32, yhot: i32) -> *Cursor
+extern "glfwCreateCursor" create_cursor(image: *const Image, xhot: i32, yhot: i32) -> *Cursor
 extern "glfwCreateStandardCursor" create_standard_cursor(shape: i32) -> *Cursor
 extern "glfwDestroyCursor" destroy_cursor(cursor: *Cursor)
 extern "glfwSetCursor" set_cursor(window: *Window, cursor: *Cursor)
@@ -247,13 +247,13 @@ extern "glfwSetJoystickUserPointer" set_joystick_user_pointer(jid: i32, pointer:
 extern "glfwGetJoystickUserPointer" get_joystick_user_pointer(jid: i32) -> *u8
 extern "glfwJoystickIsGamepad" joystick_is_gamepad(jid: i32) -> i32
 extern "glfwSetJoystickCallback" set_joystick_callback(callback: JoystickFun) -> JoystickFun
-extern "glfwUpdateGamepadMappings" update_gamepad_mappings(mappings: *u8) -> i32
+extern "glfwUpdateGamepadMappings" update_gamepad_mappings(mappings: *const u8) -> i32
 extern "glfwGetGamepadName" get_gamepad_name(jid: i32) -> *u8
 extern "glfwGetGamepadState" get_gamepad_state(jid: i32, state: *GamepadState) -> i32
 
 // ## Clipboard and time
 
-extern "glfwSetClipboardString" set_clipboard_string(window: *Window, text: *u8)
+extern "glfwSetClipboardString" set_clipboard_string(window: *Window, text: *const u8)
 extern "glfwGetClipboardString" get_clipboard_string(window: *Window) -> *u8
 extern "glfwGetTime" get_time() -> f64
 extern "glfwSetTime" set_time(time: f64)
@@ -266,8 +266,8 @@ extern "glfwMakeContextCurrent" make_context_current(window: *Window)
 extern "glfwGetCurrentContext" get_current_context() -> *Window
 extern "glfwSwapBuffers" swap_buffers(window: *Window)
 extern "glfwSwapInterval" swap_interval(interval: i32)
-extern "glfwExtensionSupported" extension_supported(extension: *u8) -> i32
-extern "glfwGetProcAddress" get_proc_address(procname: *u8) -> GlProc
+extern "glfwExtensionSupported" extension_supported(extension: *const u8) -> i32
+extern "glfwGetProcAddress" get_proc_address(procname: *const u8) -> GlProc
 
 // ## Vulkan
 //
@@ -277,11 +277,11 @@ extern "glfwGetProcAddress" get_proc_address(procname: *u8) -> GlProc
 
 extern "glfwVulkanSupported" vulkan_supported() -> i32
 extern "glfwGetRequiredInstanceExtensions" get_required_instance_extensions(count: *u32) -> **u8
-extern "glfwGetInstanceProcAddress" get_instance_proc_address(instance: *u8, procname: *u8) -> VkProc
+extern "glfwGetInstanceProcAddress" get_instance_proc_address(instance: *u8, procname: *const u8) -> VkProc
 extern "glfwGetPhysicalDevicePresentationSupport" get_physical_device_presentation_support(
     instance: *u8, device: *u8, queuefamily: u32) -> i32
 extern "glfwCreateWindowSurface" create_window_surface(instance: *u8, window: *Window,
-                                                        allocator: *u8, surface: *u64) -> i32
+                                                        allocator: *const u8, surface: *u64) -> i32
 
 // ## The layouts, checked against the C compiler's
 
