@@ -8,7 +8,7 @@ trademark holders.*
 
 ```hocon
 dependencies {
-  glfw { git = "github.com/sysl-lang/glfw", version = "0.1.1" }
+  glfw { git = "github.com/sysl-lang/glfw", version = "0.1.2" }
 }
 ```
 

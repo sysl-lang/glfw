@@ -131,13 +131,13 @@ impl Eq for Error
 impl Display for Error
     display(self, out: *Writer, fmt: FormatSpec) = display_str(self.description, out, fmt)
 
-private error_of(code: i32, description: *u8) -> Error =
+private error_of(code: i32, description: *const u8) -> Error =
     Error(ErrorCode.of(code), if description == null then "" else from_cstring(description).unwrap_or(""))
 
 // The last error GLFW reported on this thread, and forget it; `None` when there has been none since
 // the last call. It may be called before `init`.
 last_error() -> Option[Error]
-    var d: *u8 = null
+    var d: *const u8 = null
     val code = c.get_error(&d)
 
     if code == NO_ERROR then None else Some(error_of(code, d))
@@ -149,7 +149,7 @@ private[glfw] failure() -> Error =
 
 private var error_handler: Option[&Fn(Error) -> unit] = None
 
-private error_tramp(code: i32, description: *u8)
+private error_tramp(code: i32, description: *const u8)
     error_handler match
         Some(f) -> f(error_of(code, description))
         None -> ()

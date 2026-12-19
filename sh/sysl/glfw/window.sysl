@@ -499,7 +499,7 @@ private[glfw] scroll_tramp(h: *c.Window, x: f64, y: f64)
         Some(f) -> f(x, y)
         None -> ()
 
-private[glfw] drop_tramp(h: *c.Window, count: i32, paths: **u8)
+private[glfw] drop_tramp(h: *c.Window, count: i32, paths: **const u8)
     window_of(h).drop_cb match
         Some(f) ->
             var out: Buf[string] = buf()

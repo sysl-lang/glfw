@@ -496,7 +496,7 @@ gin_drop()
 
     val a = cstring("/tmp/one file.txt")
     val b = cstring("/Users/ünïcode/two")
-    var ps: [2]*u8 = [a.ptr, b.ptr]
+    var ps: [2]*const u8 = [a.ptr, b.ptr]
 
     drop_tramp(w.raw(), 2, &ps[0])
     drop_tramp(w.raw(), 0, &ps[0])

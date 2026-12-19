@@ -71,7 +71,7 @@ struct Allocator
 // One alias per typedef in the header, so each `set_*_callback` below says its signature once and
 // answers the previous callback in the same type.
 
-type ErrorFun = *extern(i32, *u8) -> unit
+type ErrorFun = *extern(i32, *const u8) -> unit
 type WindowPosFun = *extern(*Window, i32, i32) -> unit
 type WindowSizeFun = *extern(*Window, i32, i32) -> unit
 type WindowCloseFun = *extern(*Window) -> unit
@@ -88,7 +88,7 @@ type ScrollFun = *extern(*Window, f64, f64) -> unit
 type KeyFun = *extern(*Window, i32, i32, i32, i32) -> unit
 type CharFun = *extern(*Window, u32) -> unit
 type CharModsFun = *extern(*Window, u32, i32) -> unit
-type DropFun = *extern(*Window, i32, **u8) -> unit
+type DropFun = *extern(*Window, i32, **const u8) -> unit
 type MonitorFun = *extern(*Monitor, i32) -> unit
 type JoystickFun = *extern(i32, i32) -> unit
 
@@ -109,8 +109,8 @@ extern "glfwInitHint" init_hint(hint: i32, value: i32)
 extern "glfwInitAllocator" init_allocator(allocator: *const Allocator)
 extern "glfwInitVulkanLoader" init_vulkan_loader(loader: VkGetInstanceProcAddr)
 extern "glfwGetVersion" get_version(major: *i32, minor: *i32, rev: *i32)
-extern "glfwGetVersionString" get_version_string() -> *u8
-extern "glfwGetError" get_error(description: **u8) -> i32
+extern "glfwGetVersionString" get_version_string() -> *const u8
+extern "glfwGetError" get_error(description: **const u8) -> i32
 extern "glfwSetErrorCallback" set_error_callback(callback: ErrorFun) -> ErrorFun
 extern "glfwGetPlatform" get_platform() -> i32
 extern "glfwPlatformSupported" platform_supported(platform: i32) -> i32
@@ -126,14 +126,14 @@ extern "glfwGetMonitorPhysicalSize" get_monitor_physical_size(monitor: *Monitor,
                                                                height_mm: *i32)
 extern "glfwGetMonitorContentScale" get_monitor_content_scale(monitor: *Monitor, xscale: *f32,
                                                                yscale: *f32)
-extern "glfwGetMonitorName" get_monitor_name(monitor: *Monitor) -> *u8
+extern "glfwGetMonitorName" get_monitor_name(monitor: *Monitor) -> *const u8
 extern "glfwSetMonitorUserPointer" set_monitor_user_pointer(monitor: *Monitor, pointer: *u8)
 extern "glfwGetMonitorUserPointer" get_monitor_user_pointer(monitor: *Monitor) -> *u8
 extern "glfwSetMonitorCallback" set_monitor_callback(callback: MonitorFun) -> MonitorFun
-extern "glfwGetVideoModes" get_video_modes(monitor: *Monitor, count: *i32) -> *VidMode
-extern "glfwGetVideoMode" get_video_mode(monitor: *Monitor) -> *VidMode
+extern "glfwGetVideoModes" get_video_modes(monitor: *Monitor, count: *i32) -> *const VidMode
+extern "glfwGetVideoMode" get_video_mode(monitor: *Monitor) -> *const VidMode
 extern "glfwSetGamma" set_gamma(monitor: *Monitor, gamma: f32)
-extern "glfwGetGammaRamp" get_gamma_ramp(monitor: *Monitor) -> *GammaRamp
+extern "glfwGetGammaRamp" get_gamma_ramp(monitor: *Monitor) -> *const GammaRamp
 extern "glfwSetGammaRamp" set_gamma_ramp(monitor: *Monitor, ramp: *const GammaRamp)
 
 // ## Windows
@@ -146,7 +146,7 @@ extern "glfwCreateWindow" create_window(width: i32, height: i32, title: *const u
 extern "glfwDestroyWindow" destroy_window(window: *Window)
 extern "glfwWindowShouldClose" window_should_close(window: *Window) -> i32
 extern "glfwSetWindowShouldClose" set_window_should_close(window: *Window, value: i32)
-extern "glfwGetWindowTitle" get_window_title(window: *Window) -> *u8
+extern "glfwGetWindowTitle" get_window_title(window: *Window) -> *const u8
 extern "glfwSetWindowTitle" set_window_title(window: *Window, title: *const u8)
 extern "glfwSetWindowIcon" set_window_icon(window: *Window, count: i32, images: *const Image)
 extern "glfwGetWindowPos" get_window_pos(window: *Window, xpos: *i32, ypos: *i32)
@@ -211,7 +211,7 @@ extern "glfwPostEmptyEvent" post_empty_event()
 extern "glfwGetInputMode" get_input_mode(window: *Window, mode: i32) -> i32
 extern "glfwSetInputMode" set_input_mode(window: *Window, mode: i32, value: i32)
 extern "glfwRawMouseMotionSupported" raw_mouse_motion_supported() -> i32
-extern "glfwGetKeyName" get_key_name(key: i32, scancode: i32) -> *u8
+extern "glfwGetKeyName" get_key_name(key: i32, scancode: i32) -> *const u8
 extern "glfwGetKeyScancode" get_key_scancode(key: i32) -> i32
 extern "glfwGetKey" get_key(window: *Window, key: i32) -> i32
 extern "glfwGetMouseButton" get_mouse_button(window: *Window, button: i32) -> i32
@@ -238,23 +238,23 @@ extern "glfwSetDropCallback" set_drop_callback(window: *Window, callback: DropFu
 // ## Joysticks and gamepads
 
 extern "glfwJoystickPresent" joystick_present(jid: i32) -> i32
-extern "glfwGetJoystickAxes" get_joystick_axes(jid: i32, count: *i32) -> *f32
-extern "glfwGetJoystickButtons" get_joystick_buttons(jid: i32, count: *i32) -> *u8
-extern "glfwGetJoystickHats" get_joystick_hats(jid: i32, count: *i32) -> *u8
-extern "glfwGetJoystickName" get_joystick_name(jid: i32) -> *u8
-extern "glfwGetJoystickGUID" get_joystick_guid(jid: i32) -> *u8
+extern "glfwGetJoystickAxes" get_joystick_axes(jid: i32, count: *i32) -> *const f32
+extern "glfwGetJoystickButtons" get_joystick_buttons(jid: i32, count: *i32) -> *const u8
+extern "glfwGetJoystickHats" get_joystick_hats(jid: i32, count: *i32) -> *const u8
+extern "glfwGetJoystickName" get_joystick_name(jid: i32) -> *const u8
+extern "glfwGetJoystickGUID" get_joystick_guid(jid: i32) -> *const u8
 extern "glfwSetJoystickUserPointer" set_joystick_user_pointer(jid: i32, pointer: *u8)
 extern "glfwGetJoystickUserPointer" get_joystick_user_pointer(jid: i32) -> *u8
 extern "glfwJoystickIsGamepad" joystick_is_gamepad(jid: i32) -> i32
 extern "glfwSetJoystickCallback" set_joystick_callback(callback: JoystickFun) -> JoystickFun
 extern "glfwUpdateGamepadMappings" update_gamepad_mappings(mappings: *const u8) -> i32
-extern "glfwGetGamepadName" get_gamepad_name(jid: i32) -> *u8
+extern "glfwGetGamepadName" get_gamepad_name(jid: i32) -> *const u8
 extern "glfwGetGamepadState" get_gamepad_state(jid: i32, state: *GamepadState) -> i32
 
 // ## Clipboard and time
 
 extern "glfwSetClipboardString" set_clipboard_string(window: *Window, text: *const u8)
-extern "glfwGetClipboardString" get_clipboard_string(window: *Window) -> *u8
+extern "glfwGetClipboardString" get_clipboard_string(window: *Window) -> *const u8
 extern "glfwGetTime" get_time() -> f64
 extern "glfwSetTime" set_time(time: f64)
 extern "glfwGetTimerValue" get_timer_value() -> u64
@@ -276,7 +276,7 @@ extern "glfwGetProcAddress" get_proc_address(procname: *const u8) -> GlProc
 // every target, which is why the surface comes back through a `*u64`.
 
 extern "glfwVulkanSupported" vulkan_supported() -> i32
-extern "glfwGetRequiredInstanceExtensions" get_required_instance_extensions(count: *u32) -> **u8
+extern "glfwGetRequiredInstanceExtensions" get_required_instance_extensions(count: *u32) -> **const u8
 extern "glfwGetInstanceProcAddress" get_instance_proc_address(instance: *u8, procname: *const u8) -> VkProc
 extern "glfwGetPhysicalDevicePresentationSupport" get_physical_device_presentation_support(
     instance: *u8, device: *u8, queuefamily: u32) -> i32
